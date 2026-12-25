@@ -1,0 +1,75 @@
+# Sentinel Ledger
+
+Sentinel Ledger es una demo B2B local para revisar incidentes, consultar evidencias
+y registrar decisiones. Los datos incluidos son sintéticos y el proyecto no ejecuta
+acciones de contención ni se conecta con sistemas reales.
+
+## Tecnología
+
+- Rust 1.100 o compatible
+- Axum 0.7
+- Tokio
+- Workspace Cargo sin una base de datos externa
+
+La decisión prioriza una instalación local pequeña y reproducible.
+
+## Requisitos
+
+- Rust y Cargo disponibles en `PATH`
+- Puerto local `3000` libre
+
+## Instalación limpia
+
+```bash
+cargo fetch
+cargo build --workspace
+```
+
+## Arranque
+
+Desde la raíz del repositorio:
+
+```bash
+cargo run -p backend
+```
+
+Abre `http://127.0.0.1:3000/`.
+
+Para cambiar la dirección de escucha sin modificar el código:
+
+```bash
+cp .env.example .env
+export SENTINEL_LEDGER_ADDR=127.0.0.1:3000
+cargo run -p backend
+```
+
+El archivo `.env` es opcional; esta demo no carga archivos `.env`
+automáticamente. Exporta la variable en tu terminal o úsala directamente:
+
+```bash
+SENTINEL_LEDGER_ADDR=127.0.0.1:3100 cargo run -p backend
+```
+
+## Pruebas
+
+```bash
+cargo test --workspace
+```
+
+## Endpoints principales
+
+- `/?company=ACME-001&user=USR-ACME-ANALYST` — panel HTML de incidentes sintéticos
+- `/incident/INC-001?company=ACME-001&user=USR-ACME-ANALYST` — detalle de ejemplo
+- `/api/incidents` — lista JSON
+- `/api/incidents/INC-001` — detalle JSON
+- `/api/evidences` — evidencias
+- `/api/reviews/pending` — revisiones pendientes
+- `/api/context` — empresa y usuario autenticado
+
+Las rutas JSON exigen dos cabeceras sintéticas:
+
+- `X-Sentinel-Company: ACME-001` o `GLOBAL-002`
+- `X-Sentinel-User: USR-ACME-ANALYST` o `USR-GLOBAL-VIEWER`
+
+La identidad debe pertenecer a la empresa indicada. Los usuarios son datos de demo,
+no representan autenticación real ni contraseñas.
