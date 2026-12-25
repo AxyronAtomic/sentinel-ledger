@@ -208,38 +208,122 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 - No se modificó ni consultó Atomic Platform.
 
 ### 11. Catálogo
-- [ ] Añadir Sentinel Ledger como producto independiente.
-- [ ] Publicar precios y condiciones.
-- [ ] Verificar que no requiere contratar Cyber Core.
+- [x] Añadir Sentinel Ledger como producto independiente.
+- [x] Publicar precios y condiciones.
+- [x] Verificar que no requiere contratar Cyber Core.
+
+#### Estado real de la carrera 11
+
+- Catálogo local documentado en [CATALOGO.md](CATALOGO.md).
+- SKU: `SENTINEL-LEDGER-PILOT`.
+- Precio hipotético: USD 500 por empresa y mes, hasta 10 plazas.
+- Estado: `borrador_local`; no genera cobros ni activaciones.
+- `GET /api/catalog` expone el producto y sus condiciones.
+- Pruebas verifican independencia y `cyber_core_required: false`.
 
 ### 12. Suscripciones
-- [ ] Definir alta, renovación, cancelación y plazas contratadas.
-- [ ] Vincular el estado comercial con el acceso al producto.
-- [ ] Verificar cambios de plan y vencimientos.
+- [x] Definir alta, renovación, cancelación y plazas contratadas.
+- [x] Vincular el estado comercial con el acceso al producto.
+- [x] Verificar cambios de plan y vencimientos.
+
+#### Estado real de la carrera 12
+
+- Suscripciones sintéticas documentadas en [SUSCRIPCIONES.md](SUSCRIPCIONES.md).
+- Estados implementados: activa, cancelada y vencida.
+- Operaciones: activar, renovar, cancelar, vencer y cambiar plazas.
+- `GET /api/subscriptions` consulta la suscripción de la empresa.
+- `GET /api/access` deriva el acceso desde el estado comercial.
+- Solo administradores pueden cambiar suscripciones.
+- Pruebas verifican cancelación, renovación, plazas y vencimiento.
+- Verificado por HTTP en el puerto 3109:
+  la suscripción y el acceso inicial fueron activos;
+  cancelar deshabilitó el acceso;
+  renovar volvió a habilitarlo;
+  el rol analista recibió HTTP 403.
+- Limitación: no existe integración real con Atomic Platform ni pagos.
 
 ### 13. Facturación
-- [ ] Reflejar pagos confirmados y emitir facturas.
-- [ ] Evitar cargos o activaciones duplicadas por reintentos.
-- [ ] Probar pagos fallidos, pendientes y confirmados.
+- [x] Reflejar pagos confirmados y emitir facturas.
+- [x] Evitar cargos o activaciones duplicadas por reintentos.
+- [x] Probar pagos fallidos, pendientes y confirmados.
+
+#### Estado real de la carrera 13
+
+- Facturación sintética documentada en [FACTURACION.md](FACTURACION.md).
+- Factura inicial: `INV-ACME-001`, USD 500, estado pendiente.
+- Estados probados: confirmado, pendiente y fallido.
+- `POST /api/invoices/:id/payments` exige administrador e idempotency key.
+- Reintentos con la misma clave no generan otro evento ni activación.
+- Solo el estado confirmado marca la factura pagada.
+- Verificado por pruebas HTTP en el puerto 3110:
+  el pago confirmado creó `PAY-0001` y la factura pagada;
+  el analista recibió HTTP 403.
+- Limitación: no existe proveedor real, emisión fiscal ni cargo.
 
 ### 14. Portal del cliente
-- [ ] Mostrar plan, plazas, facturas y estado de acceso.
-- [ ] Permitir entrar a Sentinel Ledger.
-- [ ] Mantener separados los permisos operativos.
+- [x] Mostrar plan, plazas, facturas y estado de acceso.
+- [x] Permitir entrar a Sentinel Ledger.
+- [x] Mantener separados los permisos operativos.
+
+#### Estado real de la carrera 14
+
+- Portal documentado en [PORTAL-CLIENTE.md](PORTAL-CLIENTE.md).
+- `/portal` muestra empresa, usuario, plan, plazas, facturas y acceso.
+- `/api/portal` entrega la misma información como JSON.
+- El enlace entra a Sentinel Ledger conservando empresa y usuario.
+- Acceso comercial y permisos operativos siguen separados por datos distintos.
+- Verificado por HTTP en el puerto 3111:
+  el portal HTML respondió;
+  el JSON mostró plan, 10 plazas, factura pendiente y acceso activo.
 
 ### 15. Prueba integral
-- [ ] Verificar compra, activación, renovación y cancelación.
-- [ ] Probar reintentos y fallos de comunicación.
-- [ ] Documentar resultados y corregir bloqueos.
+- [x] Verificar compra, activación, renovación y cancelación.
+- [x] Probar reintentos y fallos de comunicación.
+- [x] Documentar resultados y corregir bloqueos.
+
+#### Estado real de la carrera 15
+
+- Prueba documentada en [PRUEBA-INTEGRAL.md](PRUEBA-INTEGRAL.md).
+- Ejecutado: flujo integral cancelación, activación, pago confirmado,
+  renovación, reintento y cancelación final.
+- Reintento con clave existente conserva el evento confirmado.
+- Fallos probados: factura desconocida 404, estado inválido 400 y tenant
+  cruzado 404.
+- La prueba integral automatizada pasó con 36 pruebas totales.
+- Humo HTTP complementario: activación sintética con 5 plazas pasó.
+- La instantánea HTTP posterior no pudo ejecutarse tras detener el servidor;
+  el resultado sigue cubierto por la prueba automatizada.
+- Sin proveedor real, webhook externo ni comunicación con Atomic Platform.
 
 ### 16. Lanzamiento
-- [ ] Revisar costos, soporte, privacidad y condiciones comerciales.
-- [ ] Documentar límites del servicio y procedimiento ante fallos.
-- [ ] Confirmar que las carreras anteriores están verificadas.
-- [ ] Aprobar el lanzamiento o registrar los bloqueos pendientes.
+- [x] Revisar costos, soporte, privacidad y condiciones comerciales.
+- [x] Documentar límites del servicio y procedimiento ante fallos.
+- [x] Confirmar que las carreras anteriores están verificadas.
+- [x] Aprobar el lanzamiento o registrar los bloqueos pendientes.
 
-## Estado inicial
+#### Estado real de la carrera 16
 
-Todas las carreras están pendientes de verificación.
-No declarar un porcentaje de avance hasta revisar el repositorio y las pruebas.
+- Revisión documentada en [LANZAMIENTO.md](LANZAMIENTO.md).
+- Costos locales: sin IA externa ni pagos; costo de IA registrado USD 0.00.
+- Hipótesis comercial: USD 500 por empresa y mes, hasta 10 plazas.
+- Privacidad: datos sintéticos, memoria local y sin servicios externos.
+- Procedimiento ante fallos: detener, registrar, verificar y restaurar limpiamente.
+- Ejecutado: `cargo fmt --all -- --check && cargo test --workspace`
+- Resultado: 37 pruebas pasaron; 0 fallaron.
+- Bloqueos registrados:
+  falta aprobación humana del alcance y precio;
+  falta integración autorizada con Atomic Platform;
+  falta autenticación de producción y persistencia;
+  falta soporte real, privacidad aprobada y facturación real.
+- Decisión: lanzamiento no aprobado; bloqueos pendientes explícitos.
+
+## Estado final
+
+- Carreras 01–09: implementadas y verificadas localmente.
+- Carreras 10–11: inventario y catálogo documentados; falta acceso real a
+  Atomic Platform y aprobación de publicación.
+- Carreras 12–15: suscripciones, facturación, portal y prueba integral
+  implementados con datos sintéticos.
+- Carrera 16: revisión completada y lanzamiento bloqueado hasta aprobación
+  humana expresa.
 

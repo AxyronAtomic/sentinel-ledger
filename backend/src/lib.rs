@@ -138,6 +138,63 @@ pub struct EvaluationReport {
     pub reproducibility: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CatalogProduct {
+    pub sku: String,
+    pub name: String,
+    pub description: String,
+    pub independent: bool,
+    pub cyber_core_required: bool,
+    pub monthly_price_usd: f64,
+    pub contracted_seats: u16,
+    pub publication_status: String,
+    pub conditions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Subscription {
+    pub id: String,
+    pub company_id: String,
+    pub plan: String,
+    pub status: String,
+    pub seats: u16,
+    pub expires_at: String,
+    pub commercial_active: bool,
+    pub access_enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SubscriptionAction {
+    pub action: String,
+    pub seats: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Invoice {
+    pub id: String,
+    pub company_id: String,
+    pub amount_usd: u64,
+    pub status: String,
+    pub issued_at: String,
+    pub due_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PaymentEvent {
+    pub id: String,
+    pub company_id: String,
+    pub invoice_id: String,
+    pub idempotency_key: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PaymentAction {
+    pub status: String,
+    pub idempotency_key: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalystClaim {
     pub classification: String,
@@ -188,6 +245,10 @@ pub struct Store {
     pub proposals: Vec<Proposal>,
     pub approval_decisions: Vec<ApprovalDecision>,
     pub evaluation_cases: Vec<EvaluationCase>,
+    pub catalog_products: Vec<CatalogProduct>,
+    pub subscriptions: Vec<Subscription>,
+    pub invoices: Vec<Invoice>,
+    pub payment_events: Vec<PaymentEvent>,
     pub companies: Vec<Company>,
     pub users: Vec<User>,
 }
@@ -373,6 +434,42 @@ impl Store {
                 expected_missing_data: true,
             },
         ];
+        let catalog_products = vec![CatalogProduct {
+            sku: "SENTINEL-LEDGER-PILOT".to_string(),
+            name: "Sentinel Ledger Pilot".to_string(),
+            description: "Revisión independiente de incidentes, evidencias y decisiones."
+                .to_string(),
+            independent: true,
+            cyber_core_required: false,
+            monthly_price_usd: 500.0,
+            contracted_seats: 10,
+            publication_status: "borrador_local".to_string(),
+            conditions: vec![
+                "Datos sintéticos en la demo.".to_string(),
+                "Sin ejecución sobre equipos reales.".to_string(),
+                "Precio sujeto a aprobación comercial.".to_string(),
+                "No requiere contratar Cyber Core.".to_string(),
+            ],
+        }];
+        let subscriptions = vec![Subscription {
+            id: "SUB-ACME-001".to_string(),
+            company_id: "ACME-001".to_string(),
+            plan: "SENTINEL-LEDGER-PILOT".to_string(),
+            status: "activa".to_string(),
+            seats: 10,
+            expires_at: "2099-12-31T23:59:59Z".to_string(),
+            commercial_active: true,
+            access_enabled: true,
+        }];
+        let invoices = vec![Invoice {
+            id: "INV-ACME-001".to_string(),
+            company_id: "ACME-001".to_string(),
+            amount_usd: 500,
+            status: "pendiente".to_string(),
+            issued_at: "2026-12-01T00:00:00Z".to_string(),
+            due_at: "2099-12-31T23:59:59Z".to_string(),
+        }];
+        let payment_events = Vec::new();
 
         Self {
             incidents,
@@ -382,6 +479,10 @@ impl Store {
             proposals,
             approval_decisions: Vec::new(),
             evaluation_cases,
+            catalog_products,
+            subscriptions,
+            invoices,
+            payment_events,
             companies,
             users,
         }
@@ -748,6 +849,200 @@ impl Store {
             reproducibility: "Determinista con datos sintéticos; sin llamadas externas ni claves."
                 .to_string(),
         }
+    }
+
+    pub fn catalog(&self) -> Vec<CatalogProduct> {
+        self.catalog_products.clone()
+    }
+
+    pub fn subscriptions_for_company(&self, company_id: &str) -> Vec<Subscription> {
+        self.subscriptions
+            .iter()
+            .filter(|subscription| subscription.company_id == company_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn apply_subscription_action(
+        &mut self,
+        company_id: &str,
+        tenant: &TenantContext,
+        payload: SubscriptionAction,
+    ) -> Result<Subscription, StatusCode> {
+        if tenant.role != "administrador" {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if tenant.company_id != company_id {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if !self
+            .companies
+            .iter()
+            .any(|company| company.id == company_id)
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+
+        if payload.action == "activar" {
+            if let Some(subscription) = self
+                .subscriptions
+                .iter_mut()
+                .find(|subscription| subscription.company_id == company_id)
+            {
+                if let Some(seats) = payload.seats {
+                    if seats == 0 || seats > 10 {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    subscription.seats = seats;
+                }
+                subscription.status = "activa".to_string();
+                subscription.commercial_active = true;
+                subscription.access_enabled = subscription.seats > 0;
+                return Ok(subscription.clone());
+            }
+            let seats = payload.seats.unwrap_or(10).min(10);
+            let subscription = Subscription {
+                id: format!("SUB-{company_id}"),
+                company_id: company_id.to_string(),
+                plan: "SENTINEL-LEDGER-PILOT".to_string(),
+                status: "activa".to_string(),
+                seats,
+                expires_at: "2099-12-31T23:59:59Z".to_string(),
+                commercial_active: true,
+                access_enabled: seats > 0,
+            };
+            self.subscriptions.push(subscription.clone());
+            return Ok(subscription);
+        }
+
+        let subscription = self
+            .subscriptions
+            .iter_mut()
+            .find(|subscription| subscription.company_id == company_id)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        match payload.action.as_str() {
+            "renovar" => {
+                subscription.status = "activa".to_string();
+                subscription.expires_at = "2099-12-31T23:59:59Z".to_string();
+                subscription.commercial_active = true;
+                subscription.access_enabled = subscription.seats > 0;
+            }
+            "cancelar" => {
+                subscription.status = "cancelada".to_string();
+                subscription.commercial_active = false;
+                subscription.access_enabled = false;
+            }
+            "plazas" => {
+                let seats = payload.seats.ok_or(StatusCode::BAD_REQUEST)?;
+                if seats == 0 || seats > 10 {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                subscription.seats = seats;
+                subscription.access_enabled =
+                    subscription.commercial_active && subscription.status == "activa";
+            }
+            "vencer" => {
+                subscription.status = "vencida".to_string();
+                subscription.commercial_active = false;
+                subscription.access_enabled = false;
+            }
+            _ => return Err(StatusCode::BAD_REQUEST),
+        }
+        Ok(subscription.clone())
+    }
+
+    pub fn invoices_for_company(&self, company_id: &str) -> Vec<Invoice> {
+        self.invoices
+            .iter()
+            .filter(|invoice| invoice.company_id == company_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn payment_events_for_company(&self, company_id: &str) -> Vec<PaymentEvent> {
+        self.payment_events
+            .iter()
+            .filter(|event| event.company_id == company_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn apply_payment(
+        &mut self,
+        company_id: &str,
+        invoice_id: &str,
+        tenant: &TenantContext,
+        payload: PaymentAction,
+    ) -> Result<PaymentEvent, StatusCode> {
+        if tenant.role != "administrador" {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if tenant.company_id != company_id {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if payload.idempotency_key.trim().is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if !matches!(
+            payload.status.as_str(),
+            "confirmado" | "pendiente" | "fallido"
+        ) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+
+        if let Some(existing) = self.payment_events.iter().find(|event| {
+            event.company_id == company_id
+                && event.invoice_id == invoice_id
+                && event.idempotency_key == payload.idempotency_key
+        }) {
+            return Ok(existing.clone());
+        }
+
+        let invoice = self
+            .invoices
+            .iter()
+            .find(|invoice| invoice.id == invoice_id && invoice.company_id == company_id)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let invoice_amount = invoice.amount_usd;
+        let event = PaymentEvent {
+            id: format!("PAY-{:04}", self.payment_events.len() + 1),
+            company_id: company_id.to_string(),
+            invoice_id: invoice_id.to_string(),
+            idempotency_key: payload.idempotency_key.trim().to_string(),
+            status: payload.status.clone(),
+            created_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs().to_string())
+                .unwrap_or_else(|_| "0".to_string()),
+        };
+        self.payment_events.push(event.clone());
+
+        if let Some(invoice) = self
+            .invoices
+            .iter_mut()
+            .find(|invoice| invoice.id == invoice_id && invoice.company_id == company_id)
+        {
+            if payload.status == "confirmado" {
+                invoice.status = "pagada".to_string();
+            } else {
+                invoice.status = payload.status.clone();
+            }
+        }
+
+        if payload.status == "confirmado" {
+            if let Some(subscription) = self
+                .subscriptions
+                .iter_mut()
+                .find(|subscription| subscription.company_id == company_id)
+            {
+                subscription.status = "activa".to_string();
+                subscription.commercial_active = true;
+                subscription.access_enabled = subscription.seats > 0;
+            }
+        }
+
+        let _ = invoice_amount;
+        Ok(event)
     }
 
     pub fn create_decision(
@@ -1176,6 +1471,133 @@ async fn get_evaluation(
     Ok(Json(store.evaluation_report()))
 }
 
+async fn get_catalog(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<CatalogProduct>>, StatusCode> {
+    let store = state.read().unwrap();
+    tenant_from_headers(&store, &headers)?;
+    Ok(Json(store.catalog()))
+}
+
+async fn list_subscriptions(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Subscription>>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    Ok(Json(store.subscriptions_for_company(&tenant.company_id)))
+}
+
+async fn apply_subscription_action(
+    Path(company_id): Path<String>,
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Json(payload): axum::extract::Json<SubscriptionAction>,
+) -> Result<Json<Subscription>, StatusCode> {
+    let tenant = {
+        let store = state.read().unwrap();
+        tenant_from_headers(&store, &headers)?
+    };
+    let mut store = state.write().unwrap();
+    store
+        .apply_subscription_action(&company_id, &tenant, payload)
+        .map(Json)
+}
+
+async fn get_access(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    let subscriptions = store.subscriptions_for_company(&tenant.company_id);
+    let access_enabled = subscriptions
+        .iter()
+        .any(|subscription| subscription.access_enabled);
+    Ok(Json(serde_json::json!({
+        "company_id": tenant.company_id,
+        "access_enabled": access_enabled,
+        "subscriptions": subscriptions,
+    })))
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CustomerPortal {
+    company: Company,
+    user: User,
+    subscriptions: Vec<Subscription>,
+    invoices: Vec<Invoice>,
+    access_enabled: bool,
+    sentinel_url: String,
+}
+
+async fn customer_portal(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<CustomerPortal>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    let company = store
+        .companies
+        .iter()
+        .find(|company| company.id == tenant.company_id)
+        .cloned()
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let user = store
+        .users
+        .iter()
+        .find(|user| user.id == tenant.user_id)
+        .cloned()
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let subscriptions = store.subscriptions_for_company(&tenant.company_id);
+    let access_enabled = subscriptions
+        .iter()
+        .any(|subscription| subscription.access_enabled);
+    Ok(Json(CustomerPortal {
+        company,
+        user,
+        subscriptions,
+        invoices: store.invoices_for_company(&tenant.company_id),
+        access_enabled,
+        sentinel_url: format!("/?company={}&user={}", tenant.company_id, tenant.user_id),
+    }))
+}
+
+async fn list_invoices(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Invoice>>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    Ok(Json(store.invoices_for_company(&tenant.company_id)))
+}
+
+async fn apply_payment(
+    Path(invoice_id): Path<String>,
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Json(payload): axum::extract::Json<PaymentAction>,
+) -> Result<Json<PaymentEvent>, StatusCode> {
+    let tenant = {
+        let store = state.read().unwrap();
+        tenant_from_headers(&store, &headers)?
+    };
+    let mut store = state.write().unwrap();
+    store
+        .apply_payment(&tenant.company_id, &invoice_id, &tenant, payload)
+        .map(Json)
+}
+
+async fn list_payment_events(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PaymentEvent>>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    Ok(Json(store.payment_events_for_company(&tenant.company_id)))
+}
+
 /* ------------------------------------------------------------------ */
 /* HTML views (rendered via frontend crate)                           */
 /* ------------------------------------------------------------------ */
@@ -1191,6 +1613,43 @@ async fn incidents_page_handler(
     let incidents_json =
         serde_json::to_string(&store.incidents_for_company(&tenant.company_id)).unwrap();
     Ok(Html(frontend::incidents_page(&incidents_json)))
+}
+
+async fn customer_portal_page(
+    Query(params): Query<TenantQuery>,
+    state: axum::extract::State<AppState>,
+) -> Result<Html<String>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = store
+        .resolve_tenant(&params.company, &params.user)
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let company = store
+        .companies
+        .iter()
+        .find(|company| company.id == tenant.company_id)
+        .cloned()
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let user = store
+        .users
+        .iter()
+        .find(|user| user.id == tenant.user_id)
+        .cloned()
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let subscriptions = store.subscriptions_for_company(&tenant.company_id);
+    let invoices = store.invoices_for_company(&tenant.company_id);
+    let access_enabled = subscriptions
+        .iter()
+        .any(|subscription| subscription.access_enabled);
+    let portal_json = serde_json::to_string(&serde_json::json!({
+        "company": company,
+        "user": user,
+        "subscriptions": subscriptions,
+        "invoices": invoices,
+        "access_enabled": access_enabled,
+        "sentinel_url": format!("/?company={}&user={}", tenant.company_id, tenant.user_id),
+    }))
+    .unwrap();
+    Ok(Html(frontend::customer_portal_page(&portal_json)))
 }
 
 async fn incident_detail_handler(
@@ -1232,9 +1691,21 @@ pub fn app(state: AppState) -> Router {
         .route("/api/proposals/:id/decisions", post(decide_proposal))
         .route("/api/approvals", get(list_approval_decisions))
         .route("/api/evaluation", get(get_evaluation))
+        .route("/api/catalog", get(get_catalog))
+        .route("/api/subscriptions", get(list_subscriptions))
+        .route(
+            "/api/subscriptions/:company_id/action",
+            post(apply_subscription_action),
+        )
+        .route("/api/access", get(get_access))
+        .route("/api/invoices", get(list_invoices))
+        .route("/api/invoices/:id/payments", post(apply_payment))
+        .route("/api/payment-events", get(list_payment_events))
+        .route("/api/portal", get(customer_portal))
         // HTML UI
         .route("/", get(incidents_page_handler))
         .route("/incident/:id", get(incident_detail_handler))
+        .route("/portal", get(customer_portal_page))
         .with_state(state)
 }
 
@@ -1718,5 +2189,477 @@ mod tests {
         assert!(inventory.contains("Interfaces faltantes"));
         assert!(inventory.contains("No se modificó ni consultó Atomic Platform"));
         assert!(inventory.contains("sin proveedor"));
+    }
+
+    #[tokio::test]
+    async fn catalog_marks_independent_draft_without_cyber_core() {
+        let store = Store::synthetic();
+        let catalog = store.catalog();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].sku, "SENTINEL-LEDGER-PILOT");
+        assert_eq!(catalog[0].independent, true);
+        assert_eq!(catalog[0].cyber_core_required, false);
+        assert_eq!(catalog[0].monthly_price_usd, 500.0);
+        assert_eq!(catalog[0].publication_status, "borrador_local");
+    }
+
+    #[tokio::test]
+    async fn catalog_endpoint_requires_tenant_identity() {
+        let app = test_app().await;
+        let res = app
+            .clone()
+            .oneshot(acme_request("/api/catalog"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = json_body(res).await;
+        assert_eq!(body[0]["name"], "Sentinel Ledger Pilot");
+        assert_eq!(body[0]["cyber_core_required"], false);
+
+        let missing = Request::builder()
+            .uri("/api/catalog")
+            .method("GET")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(missing).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn subscription_status_controls_sentinel_access() {
+        let app = test_app().await;
+        let admin_headers = |uri: &str, body: &str| {
+            Request::builder()
+                .uri(uri)
+                .method("POST")
+                .header("x-sentinel-company", "ACME-001")
+                .header("x-sentinel-user", "USR-ACME-ADMIN")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let initial = app
+            .clone()
+            .oneshot(acme_request("/api/access"))
+            .await
+            .unwrap();
+        let initial_body: Value = json_body(initial).await;
+        assert_eq!(initial_body["access_enabled"], true);
+
+        let cancel = app
+            .clone()
+            .oneshot(admin_headers(
+                "/api/subscriptions/ACME-001/action",
+                r#"{"action":"cancelar"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cancel.status(), StatusCode::OK);
+        let cancel_body: Value = json_body(cancel).await;
+        assert_eq!(cancel_body["status"], "cancelada");
+        assert_eq!(cancel_body["access_enabled"], false);
+
+        let renew = app
+            .clone()
+            .oneshot(admin_headers(
+                "/api/subscriptions/ACME-001/action",
+                r#"{"action":"renovar"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(renew.status(), StatusCode::OK);
+        let renew_body: Value = json_body(renew).await;
+        assert_eq!(renew_body["status"], "activa");
+        assert_eq!(renew_body["access_enabled"], true);
+
+        let seats = app
+            .clone()
+            .oneshot(admin_headers(
+                "/api/subscriptions/ACME-001/action",
+                r#"{"action":"plazas","seats":3}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(seats.status(), StatusCode::OK);
+        let seats_body: Value = json_body(seats).await;
+        assert_eq!(seats_body["seats"], 3);
+    }
+
+    #[tokio::test]
+    async fn subscription_change_requires_admin_and_valid_seats() {
+        let app = test_app().await;
+        let analyst = Request::builder()
+            .uri("/api/subscriptions/ACME-001/action")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ANALYST")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"action":"cancelar"}"#))
+            .unwrap();
+        let res = app.clone().oneshot(analyst).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        let invalid_seats = Request::builder()
+            .uri("/api/subscriptions/ACME-001/action")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"action":"plazas","seats":0}"#))
+            .unwrap();
+        let res = app.clone().oneshot(invalid_seats).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        let expired = Request::builder()
+            .uri("/api/subscriptions/ACME-001/action")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"action":"vencer"}"#))
+            .unwrap();
+        let res = app.oneshot(expired).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = json_body(res).await;
+        assert_eq!(body["status"], "vencida");
+        assert_eq!(body["access_enabled"], false);
+    }
+
+    #[tokio::test]
+    async fn confirmed_payment_marks_invoice_paid_and_activates_access() {
+        let app = test_app().await;
+        let req = Request::builder()
+            .uri("/api/invoices/INV-ACME-001/payments")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"status":"confirmado","idempotency_key":"PAY-DEMO-001"}"#,
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = json_body(res).await;
+        assert_eq!(body["status"], "confirmado");
+
+        let invoice_res = app
+            .clone()
+            .oneshot(acme_request("/api/invoices"))
+            .await
+            .unwrap();
+        let invoice_body: Value = json_body(invoice_res).await;
+        assert_eq!(invoice_body[0]["status"], "pagada");
+
+        let access_res = app
+            .clone()
+            .oneshot(acme_request("/api/access"))
+            .await
+            .unwrap();
+        let access_body: Value = json_body(access_res).await;
+        assert_eq!(access_body["access_enabled"], true);
+    }
+
+    #[tokio::test]
+    async fn payment_retry_is_idempotent() {
+        let app = test_app().await;
+        let request = |status: &str| {
+            Request::builder()
+                .uri("/api/invoices/INV-ACME-001/payments")
+                .method("POST")
+                .header("x-sentinel-company", "ACME-001")
+                .header("x-sentinel-user", "USR-ACME-ADMIN")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"status":"{}","idempotency_key":"PAY-IDEM-001"}}"#,
+                    status
+                )))
+                .unwrap()
+        };
+
+        let first = app.clone().oneshot(request("pendiente")).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let duplicate = app.clone().oneshot(request("confirmado")).await.unwrap();
+        assert_eq!(duplicate.status(), StatusCode::OK);
+        let duplicate_body: Value = json_body(duplicate).await;
+        assert_eq!(duplicate_body["status"], "pendiente");
+
+        let events_res = app
+            .oneshot(acme_request("/api/payment-events"))
+            .await
+            .unwrap();
+        let events_body: Value = json_body(events_res).await;
+        assert_eq!(events_body.as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_and_pending_payments_do_not_confirm_invoice() {
+        let app = test_app().await;
+        let failed_req = Request::builder()
+            .uri("/api/invoices/INV-ACME-001/payments")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"status":"fallido","idempotency_key":"PAY-FAILED-001"}"#,
+            ))
+            .unwrap();
+        let failed_res = app.clone().oneshot(failed_req).await.unwrap();
+        assert_eq!(failed_res.status(), StatusCode::OK);
+
+        let pending_req = Request::builder()
+            .uri("/api/invoices/INV-ACME-001/payments")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"status":"pendiente","idempotency_key":"PAY-PENDING-001"}"#,
+            ))
+            .unwrap();
+        let pending_res = app.clone().oneshot(pending_req).await.unwrap();
+        assert_eq!(pending_res.status(), StatusCode::OK);
+
+        let invoices_res = app.oneshot(acme_request("/api/invoices")).await.unwrap();
+        let invoices_body: Value = json_body(invoices_res).await;
+        assert_eq!(invoices_body[0]["status"], "pendiente");
+    }
+
+    #[tokio::test]
+    async fn payment_mutation_requires_admin_and_valid_status() {
+        let app = test_app().await;
+        let invalid_status = Request::builder()
+            .uri("/api/invoices/INV-ACME-001/payments")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"status":"desconocido","idempotency_key":"PAY-BAD-001"}"#,
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(invalid_status).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        let analyst = Request::builder()
+            .uri("/api/invoices/INV-ACME-001/payments")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ANALYST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"status":"confirmado","idempotency_key":"PAY-BAD-002"}"#,
+            ))
+            .unwrap();
+        let res = app.oneshot(analyst).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn customer_portal_shows_plan_invoices_and_operational_role() {
+        let app = test_app().await;
+        let res = app
+            .clone()
+            .oneshot(acme_request("/api/portal"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = json_body(res).await;
+        assert_eq!(body["company"]["id"], "ACME-001");
+        assert_eq!(body["user"]["role"], "analista");
+        assert_eq!(body["subscriptions"][0]["plan"], "SENTINEL-LEDGER-PILOT");
+        assert_eq!(body["subscriptions"][0]["seats"], 10);
+        assert_eq!(body["invoices"][0]["id"], "INV-ACME-001");
+        assert_eq!(body["access_enabled"], true);
+        assert!(body["sentinel_url"]
+            .as_str()
+            .unwrap()
+            .contains("USR-ACME-ANALYST"));
+    }
+
+    #[tokio::test]
+    async fn customer_portal_html_respects_tenant() {
+        let app = test_app().await;
+        let req = Request::builder()
+            .uri("/portal?company=ACME-001&user=USR-ACME-ANALYST")
+            .method("GET")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(html.contains("Portal del cliente"));
+        assert!(html.contains("SENTINEL-LEDGER-PILOT"));
+        assert!(html.contains("INV-ACME-001"));
+    }
+
+    #[tokio::test]
+    async fn customer_portal_requires_matching_identity() {
+        let app = test_app().await;
+        let missing = Request::builder()
+            .uri("/api/portal")
+            .method("GET")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(missing).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    fn admin_request_with_body(uri: &str, body: &str) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn integral_subscription_and_payment_flow() {
+        let app = test_app().await;
+
+        let initial = app
+            .clone()
+            .oneshot(acme_request("/api/access"))
+            .await
+            .unwrap();
+        let initial_body: Value = json_body(initial).await;
+        assert_eq!(initial_body["access_enabled"], true);
+
+        let cancel = app
+            .clone()
+            .oneshot(admin_request_with_body(
+                "/api/subscriptions/ACME-001/action",
+                r#"{"action":"cancelar"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cancel.status(), StatusCode::OK);
+
+        let activate = app
+            .clone()
+            .oneshot(admin_request_with_body(
+                "/api/subscriptions/ACME-001/action",
+                r#"{"action":"activar","seats":5}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(activate.status(), StatusCode::OK);
+        let activate_body: Value = json_body(activate).await;
+        assert_eq!(activate_body["status"], "activa");
+        assert_eq!(activate_body["seats"], 5);
+
+        let confirm = app
+            .clone()
+            .oneshot(admin_request_with_body(
+                "/api/invoices/INV-ACME-001/payments",
+                r#"{"status":"confirmado","idempotency_key":"INTEGRAL-PAY-001"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(confirm.status(), StatusCode::OK);
+
+        let duplicate = app
+            .clone()
+            .oneshot(admin_request_with_body(
+                "/api/invoices/INV-ACME-001/payments",
+                r#"{"status":"fallido","idempotency_key":"INTEGRAL-PAY-001"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(duplicate.status(), StatusCode::OK);
+        let duplicate_body: Value = json_body(duplicate).await;
+        assert_eq!(duplicate_body["status"], "confirmado");
+
+        let renew = app
+            .clone()
+            .oneshot(admin_request_with_body(
+                "/api/subscriptions/ACME-001/action",
+                r#"{"action":"renovar"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(renew.status(), StatusCode::OK);
+
+        let final_cancel = app
+            .clone()
+            .oneshot(admin_request_with_body(
+                "/api/subscriptions/ACME-001/action",
+                r#"{"action":"cancelar"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(final_cancel.status(), StatusCode::OK);
+        let final_cancel_body: Value = json_body(final_cancel).await;
+        assert_eq!(final_cancel_body["access_enabled"], false);
+
+        let invoice_res = app
+            .clone()
+            .oneshot(acme_request("/api/invoices"))
+            .await
+            .unwrap();
+        let invoice_body: Value = json_body(invoice_res).await;
+        assert_eq!(invoice_body[0]["status"], "pagada");
+
+        let events_res = app
+            .oneshot(acme_request("/api/payment-events"))
+            .await
+            .unwrap();
+        let events_body: Value = json_body(events_res).await;
+        assert_eq!(events_body.as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn integral_flow_reports_communication_failures() {
+        let app = test_app().await;
+
+        let unknown_invoice = app
+            .clone()
+            .oneshot(admin_request_with_body(
+                "/api/invoices/INV-NOPE/payments",
+                r#"{"status":"confirmado","idempotency_key":"INTEGRAL-NOPE"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unknown_invoice.status(), StatusCode::NOT_FOUND);
+
+        let invalid_status = app
+            .clone()
+            .oneshot(admin_request_with_body(
+                "/api/invoices/INV-ACME-001/payments",
+                r#"{"status":"desconocido","idempotency_key":"INTEGRAL-BAD"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid_status.status(), StatusCode::BAD_REQUEST);
+
+        let mismatched_tenant = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/subscriptions/GLOBAL-002/action")
+                    .method("POST")
+                    .header("x-sentinel-company", "ACME-001")
+                    .header("x-sentinel-user", "USR-ACME-ADMIN")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"cancelar"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mismatched_tenant.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn launch_review_is_blocked_not_approved() {
+        let review = include_str!("../../docs/LANZAMIENTO.md");
+        assert!(review.contains("lanzamiento permanece bloqueado"));
+        assert!(review.contains("Sin ejecución sobre"));
+        assert!(review.contains("Sin autenticación de producción"));
+        assert!(review.contains("Procedimiento ante fallos"));
     }
 }

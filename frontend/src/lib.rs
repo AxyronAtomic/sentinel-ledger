@@ -228,3 +228,57 @@ pub fn incidents_page(incidents_json: &str) -> String {
 pub fn incident_detail_page(detail_json: &str) -> String {
     render_page(INCIDENT_DETAIL_PAGE, CSS, detail_json)
 }
+
+const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Portal del cliente — Sentinel Ledger</title>
+<style>{CSS}</style>
+</head>
+<body>
+<header><h1>Portal del cliente</h1></header>
+<div class="container">
+<nav><a href="{SENTINEL_URL}">Entrar a Sentinel Ledger</a></nav>
+<h2>Empresa</h2>
+<div class="card" id="company"></div>
+<h2>Usuario</h2>
+<div class="card" id="user"></div>
+<h2>Plan y plazas</h2>
+<div class="card" id="subscriptions"></div>
+<h2>Facturas</h2>
+<div class="card" id="invoices"></div>
+<h2>Estado de acceso</h2>
+<div class="card" id="access"></div>
+</div>
+<script>
+const data = {PORTAL_JSON};
+document.getElementById('company').innerHTML = `<p><strong>${data.company.name}</strong> (${data.company.id})</p>`;
+document.getElementById('user').innerHTML = `<p>${data.user.name} — rol operativo: ${data.user.role}</p>`;
+document.getElementById('subscriptions').innerHTML = data.subscriptions.length
+  ? data.subscriptions.map(subscription => `<p><strong>${subscription.plan}</strong> — ${subscription.status}, ${subscription.seats} plazas, vence ${subscription.expires_at}</p>`).join('')
+  : '<p class="empty">Sin suscripción.</p>';
+document.getElementById('invoices').innerHTML = data.invoices.length
+  ? data.invoices.map(invoice => `<p>${invoice.id} — USD ${invoice.amount_usd} — ${invoice.status}</p>`).join('')
+  : '<p class="empty">Sin facturas.</p>';
+document.getElementById('access').innerHTML = data.access_enabled
+  ? '<p>El estado comercial permite entrar. Los permisos operativos siguen definidos por el rol.</p>'
+  : '<p>El estado comercial no permite entrar. No se modificaron permisos operativos.</p>';
+</script>
+</body>
+</html>"#;
+
+pub fn customer_portal_page(portal_json: &str) -> String {
+    let sentinel_url = portal_json
+        .find("\"sentinel_url\":\"")
+        .and_then(|start| {
+            let value = &portal_json[start + 16..];
+            value.find('"').map(|end| value[..end].to_string())
+        })
+        .unwrap_or_else(|| "/".to_string());
+    CUSTOMER_PORTAL_PAGE
+        .replace("{CSS}", CSS)
+        .replace("{PORTAL_JSON}", portal_json)
+        .replace("{SENTINEL_URL}", &sentinel_url)
+}

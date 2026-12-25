@@ -108,3 +108,35 @@ Consulta [la guía de incorporación](docs/PILOTO.md) y el
 
 El inventario y la responsabilidad por datos se documentan en
 [docs/INVENTARIO-INTEGRACION.md](docs/INVENTARIO-INTEGRACION.md).
+
+## Catálogo
+
+El catálogo sintético local se documenta en [docs/CATALOGO.md](docs/CATALOGO.md)
+y se consulta mediante `GET /api/catalog`. No activa pagos ni suscripciones.
+
+## Suscripciones
+
+Los estados y operaciones sintéticas se documentan en
+[docs/SUSCRIPCIONES.md](docs/SUSCRIPCIONES.md). El acceso se deriva del estado
+comercial, pero los roles operativos siguen separados.
+
+## Facturación sintética
+
+La facturación local y los reintentos idempotentes se documentan en
+[docs/FACTURACION.md](docs/FACTURACION.md). No utiliza proveedores ni cobra dinero.
+
+## Portal del cliente
+
+El portal local muestra plan, plazas, facturas y acceso en
+[docs/PORTAL-CLIENTE.md](docs/PORTAL-CLIENTE.md). Puede abrirse mediante
+`/portal?company=ACME-001&user=USR-ACME-ANALYST`.
+
+## Prueba integral
+
+La secuencia comercial y los fallos simulados se documentan en
+[docs/PRUEBA-INTEGRAL.md](docs/PRUEBA-INTEGRAL.md).
+
+## Lanzamiento
+
+La revisión final y los bloqueos pendientes se documentan en
+[docs/LANZAMIENTO.md](docs/LANZAMIENTO.md). El lanzamiento no está aprobado.
