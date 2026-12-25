@@ -56,6 +56,7 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 <li><a class="api-link" href="/api/evidences">GET /api/evidences</a> — listado de evidencias</li>
 <li><a class="api-link" href="/api/reviews">GET /api/reviews</a> — revisiones</li>
 <li><a class="api-link" href="/api/reviews/pending">GET /api/reviews/pending</a> — revisiones pendientes</li>
+<li><a class="api-link" href="/api/evaluation">GET /api/evaluation</a> — evaluación sintética reproducible</li>
 </ul>
 </div>
 <script>
@@ -137,6 +138,14 @@ ${data.reviews.length ? '<table><thead><tr><th>ID</th><th>Revisor</th><th>Estado
 <div class="card" id="decisions-list">
 ${data.decisions.length ? '<table><thead><tr><th>ID</th><th>Acción</th><th>Motivo</th><th>Autor</th><th>Fecha (epoch)</th><th>Evidencias</th></tr></thead><tbody>' + data.decisions.map(decision => `<tr><td>${decision.id}</td><td>${decision.action}</td><td>${decision.reason}</td><td>${decision.author_name}</td><td>${decision.created_at}</td><td>${decision.evidence_ids.join(', ') || 'ninguna'}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Sin decisiones registradas.</p>'}
 </div>
+<h2>Propuestas de aprobación</h2>
+<div class="card">
+${data.proposals.length ? data.proposals.map(proposal => `<div class="card"><p><strong>${proposal.title}</strong></p><p><strong>Alcance:</strong> ${proposal.scope}</p><p><strong>Impacto esperado:</strong> ${proposal.expected_impact}</p><p><strong>Estado:</strong> ${proposal.status}</p><p><strong>Ejecución sobre equipos reales:</strong> ${proposal.execution_disabled ? 'Deshabilitada' : 'Habilitada'}</p><label>Motivo<br/><textarea id="approval-reason-${proposal.id}" rows="2" style="width:100%"></textarea></label><br/><button type="button" onclick="decideProposal('${proposal.id}','aprobar')">Aprobar</button> <button type="button" onclick="decideProposal('${proposal.id}','rechazar')">Rechazar</button></div>`).join('') : '<p class="empty">Sin propuestas.</p>'}
+</div>
+<h2>Decisiones de aprobación</h2>
+<div class="card">
+${data.approval_decisions.length ? '<table><thead><tr><th>ID</th><th>Propuesta</th><th>Acción</th><th>Motivo</th><th>Autor</th><th>Fecha</th></tr></thead><tbody>' + data.approval_decisions.map(decision => `<tr><td>${decision.id}</td><td>${decision.proposal_id}</td><td>${decision.action}</td><td>${decision.reason}</td><td>${decision.author_name}</td><td>${decision.created_at}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Sin decisiones de aprobación.</p>'}
+</div>
 <h2>Registrar decisión sintética</h2>
 <div class="card">
   <label>Acción
@@ -158,6 +167,18 @@ const tenantHeaders = {
   'Content-Type': 'application/json',
   'X-Sentinel-Company': tenantParams.get('company') || 'ACME-001',
   'X-Sentinel-User': tenantParams.get('user') || 'USR-ACME-ANALYST'
+};
+window.decideProposal = async (proposalId, action) => {
+  const reason = document.getElementById('approval-reason-' + proposalId).value;
+  const response = await fetch('/api/proposals/' + proposalId + '/decisions', {
+    method: 'POST',
+    headers: tenantHeaders,
+    body: JSON.stringify({ action, reason })
+  });
+  document.getElementById('decision-result').textContent = response.ok
+    ? 'Decisión de aprobación registrada localmente.'
+    : 'No se pudo decidir: ' + await response.text();
+  if (response.ok) window.location.reload();
 };
 document.getElementById('decision-submit').addEventListener('click', async () => {
   const evidenceIds = Array.from(document.getElementById('decision-evidence').selectedOptions).map(option => option.value);

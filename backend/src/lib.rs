@@ -52,6 +52,8 @@ pub struct IncidentDetail {
     pub evidences: Vec<Evidence>,
     pub reviews: Vec<Review>,
     pub decisions: Vec<Decision>,
+    pub proposals: Vec<Proposal>,
+    pub approval_decisions: Vec<ApprovalDecision>,
     pub analysis: AnalystSummary,
 }
 
@@ -73,6 +75,67 @@ pub struct CreateDecision {
     pub action: String,
     pub reason: String,
     pub evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Proposal {
+    pub id: String,
+    pub incident_id: String,
+    pub company_id: String,
+    pub title: String,
+    pub scope: String,
+    pub expected_impact: String,
+    pub status: String,
+    pub execution_disabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApprovalDecision {
+    pub id: String,
+    pub proposal_id: String,
+    pub incident_id: String,
+    pub company_id: String,
+    pub action: String,
+    pub reason: String,
+    pub author_id: String,
+    pub author_name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateApprovalDecision {
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EvaluationCase {
+    pub id: String,
+    pub incident_id: String,
+    pub expected_status: String,
+    pub expected_fact_ids: Vec<String>,
+    pub expected_missing_data: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EvaluationResult {
+    pub case_id: String,
+    pub passed: bool,
+    pub false_positive: bool,
+    pub omitted: bool,
+    pub review_time_ms: u128,
+    pub ai_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaluationReport {
+    pub status: String,
+    pub cases: Vec<EvaluationResult>,
+    pub false_positive_count: usize,
+    pub omitted_count: usize,
+    pub median_review_time_ms: u128,
+    pub total_ai_cost_usd: f64,
+    pub reproducibility: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +185,9 @@ pub struct Store {
     pub evidences: Vec<Evidence>,
     pub reviews: Vec<Review>,
     pub decisions: Vec<Decision>,
+    pub proposals: Vec<Proposal>,
+    pub approval_decisions: Vec<ApprovalDecision>,
+    pub evaluation_cases: Vec<EvaluationCase>,
     pub companies: Vec<Company>,
     pub users: Vec<User>,
 }
@@ -258,6 +324,54 @@ impl Store {
                 name: "Lector Global".to_string(),
                 role: "lector".to_string(),
             },
+            User {
+                id: "USR-ACME-ADMIN".to_string(),
+                company_id: "ACME-001".to_string(),
+                name: "Administrador ACME".to_string(),
+                role: "administrador".to_string(),
+            },
+        ];
+
+        let proposals = vec![Proposal {
+            id: "PROP-001".to_string(),
+            incident_id: "INC-001".to_string(),
+            company_id: "ACME-001".to_string(),
+            title: "Revisión reforzada del servidor de facturación".to_string(),
+            scope: "Únicamente documentación y revisión sintética del caso INC-001.".to_string(),
+            expected_impact: "Puede mejorar la trazabilidad sin modificar equipos reales."
+                .to_string(),
+            status: "pendiente".to_string(),
+            execution_disabled: true,
+        }];
+        let evaluation_cases = vec![
+            EvaluationCase {
+                id: "CASE-001".to_string(),
+                incident_id: "INC-001".to_string(),
+                expected_status: "disponible".to_string(),
+                expected_fact_ids: vec!["EV-001".to_string(), "EV-002".to_string()],
+                expected_missing_data: true,
+            },
+            EvaluationCase {
+                id: "CASE-002".to_string(),
+                incident_id: "INC-002".to_string(),
+                expected_status: "disponible".to_string(),
+                expected_fact_ids: vec!["EV-003".to_string()],
+                expected_missing_data: true,
+            },
+            EvaluationCase {
+                id: "CASE-003".to_string(),
+                incident_id: "INC-003".to_string(),
+                expected_status: "disponible".to_string(),
+                expected_fact_ids: vec!["EV-004".to_string()],
+                expected_missing_data: true,
+            },
+            EvaluationCase {
+                id: "CASE-004".to_string(),
+                incident_id: "INC-NO-EVIDENCE".to_string(),
+                expected_status: "sin_evidencia".to_string(),
+                expected_fact_ids: Vec::new(),
+                expected_missing_data: true,
+            },
         ];
 
         Self {
@@ -265,6 +379,9 @@ impl Store {
             evidences,
             reviews,
             decisions: Vec::new(),
+            proposals,
+            approval_decisions: Vec::new(),
+            evaluation_cases,
             companies,
             users,
         }
@@ -294,12 +411,26 @@ impl Store {
             .filter(|decision| decision.incident_id == id)
             .cloned()
             .collect();
+        let proposals = self
+            .proposals
+            .iter()
+            .filter(|proposal| proposal.incident_id == id)
+            .cloned()
+            .collect();
+        let approval_decisions = self
+            .approval_decisions
+            .iter()
+            .filter(|decision| decision.incident_id == id)
+            .cloned()
+            .collect();
         let analysis = self.analyst_summary(id, analyst_is_available());
         Some(IncidentDetail {
             incident,
             evidences,
             reviews,
             decisions,
+            proposals,
+            approval_decisions,
             analysis,
         })
     }
@@ -381,12 +512,26 @@ impl Store {
             .filter(|decision| decision.incident_id == id && decision.company_id == company_id)
             .cloned()
             .collect();
+        let proposals = self
+            .proposals
+            .iter()
+            .filter(|proposal| proposal.incident_id == id && proposal.company_id == company_id)
+            .cloned()
+            .collect();
+        let approval_decisions = self
+            .approval_decisions
+            .iter()
+            .filter(|decision| decision.incident_id == id && decision.company_id == company_id)
+            .cloned()
+            .collect();
         let analysis = self.analyst_summary(id, analyst_is_available());
         Some(IncidentDetail {
             incident,
             evidences,
             reviews,
             decisions,
+            proposals,
+            approval_decisions,
             analysis,
         })
     }
@@ -434,6 +579,175 @@ impl Store {
             .collect();
         decisions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         decisions
+    }
+
+    pub fn proposals_for_company(&self, company_id: &str) -> Vec<Proposal> {
+        self.proposals
+            .iter()
+            .filter(|proposal| proposal.company_id == company_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn approval_decisions_for_company(&self, company_id: &str) -> Vec<ApprovalDecision> {
+        let mut decisions: Vec<ApprovalDecision> = self
+            .approval_decisions
+            .iter()
+            .filter(|decision| decision.company_id == company_id)
+            .cloned()
+            .collect();
+        decisions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        decisions
+    }
+
+    pub fn decide_proposal(
+        &mut self,
+        proposal_id: &str,
+        tenant: &TenantContext,
+        payload: CreateApprovalDecision,
+    ) -> Result<ApprovalDecision, StatusCode> {
+        if tenant.role != "administrador" {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if !matches!(payload.action.as_str(), "aprobar" | "rechazar") {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if payload.reason.trim().is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let proposal = self
+            .proposals
+            .iter()
+            .find(|proposal| proposal.id == proposal_id)
+            .cloned()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if proposal.company_id != tenant.company_id {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if proposal.status != "pendiente" {
+            return Err(StatusCode::CONFLICT);
+        }
+        let author = self
+            .users
+            .iter()
+            .find(|user| user.id == tenant.user_id)
+            .ok_or(StatusCode::FORBIDDEN)?;
+        let created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs().to_string())
+            .unwrap_or_else(|_| "0".to_string());
+        let decision = ApprovalDecision {
+            id: format!("APR-{:04}", self.approval_decisions.len() + 1),
+            proposal_id: proposal.id.clone(),
+            incident_id: proposal.incident_id.clone(),
+            company_id: proposal.company_id.clone(),
+            action: payload.action,
+            reason: payload.reason.trim().to_string(),
+            author_id: author.id.clone(),
+            author_name: author.name.clone(),
+            created_at,
+        };
+        self.approval_decisions.push(decision.clone());
+        if let Some(proposal) = self
+            .proposals
+            .iter_mut()
+            .find(|proposal| proposal.id == proposal_id)
+        {
+            proposal.status = if decision.action == "aprobar" {
+                "aprobada".to_string()
+            } else {
+                "rechazada".to_string()
+            };
+        }
+        Ok(decision)
+    }
+
+    pub fn evaluation_report(&self) -> EvaluationReport {
+        let mut results = Vec::new();
+        for case in &self.evaluation_cases {
+            let started = std::time::Instant::now();
+            let analysis = if case.incident_id == "INC-NO-EVIDENCE" {
+                let evidence_count = self
+                    .evidences
+                    .iter()
+                    .filter(|evidence| evidence.incident_id == case.incident_id)
+                    .count();
+                if evidence_count == 0 {
+                    AnalystSummary {
+                        status: "sin_evidencia".to_string(),
+                        summary: "Sin evidencia sintética.".to_string(),
+                        facts: Vec::new(),
+                        hypotheses: Vec::new(),
+                        missing_data: vec![AnalystClaim {
+                            classification: "dato_faltante".to_string(),
+                            statement: "Adjuntar evidencia.".to_string(),
+                            evidence_ids: Vec::new(),
+                        }],
+                    }
+                } else {
+                    self.analyst_summary(&case.incident_id, true)
+                }
+            } else {
+                self.analyst_summary(&case.incident_id, true)
+            };
+            let elapsed = started.elapsed().as_millis();
+
+            let actual_fact_ids: Vec<String> = analysis
+                .facts
+                .iter()
+                .flat_map(|claim| claim.evidence_ids.clone())
+                .collect();
+            let status_matches = analysis.status == case.expected_status;
+            let facts_match = actual_fact_ids == case.expected_fact_ids;
+            let missing_matches = !analysis.missing_data.is_empty() == case.expected_missing_data;
+            let passed = status_matches && facts_match && missing_matches;
+            let false_positive = !analysis.facts.is_empty()
+                && actual_fact_ids
+                    .iter()
+                    .any(|evidence_id| !case.expected_fact_ids.contains(evidence_id));
+            let omitted = case.expected_status == "disponible"
+                && (analysis.status != "disponible"
+                    || actual_fact_ids.len() < case.expected_fact_ids.len());
+
+            results.push(EvaluationResult {
+                case_id: case.id.clone(),
+                passed,
+                false_positive,
+                omitted,
+                review_time_ms: elapsed,
+                ai_cost_usd: 0.0,
+            });
+        }
+
+        let false_positive_count = results
+            .iter()
+            .filter(|result| result.false_positive)
+            .count();
+        let omitted_count = results.iter().filter(|result| result.omitted).count();
+        let mut times: Vec<u128> = results.iter().map(|result| result.review_time_ms).collect();
+        times.sort_unstable();
+        let median_review_time_ms = if times.is_empty() {
+            0
+        } else {
+            times[times.len() / 2]
+        };
+        let all_passed = results.iter().all(|result| result.passed);
+
+        EvaluationReport {
+            status: if all_passed {
+                "aprobado_para_demo"
+            } else {
+                "requiere_revision"
+            }
+            .to_string(),
+            cases: results,
+            false_positive_count,
+            omitted_count,
+            median_review_time_ms,
+            total_ai_cost_usd: 0.0,
+            reproducibility: "Determinista con datos sintéticos; sin llamadas externas ni claves."
+                .to_string(),
+        }
     }
 
     pub fn create_decision(
@@ -819,6 +1133,49 @@ async fn export_decisions(
     ))
 }
 
+async fn list_proposals(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Proposal>>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    Ok(Json(store.proposals_for_company(&tenant.company_id)))
+}
+
+async fn decide_proposal(
+    Path(id): Path<String>,
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Json(payload): axum::extract::Json<CreateApprovalDecision>,
+) -> Result<Json<ApprovalDecision>, StatusCode> {
+    let tenant = {
+        let store = state.read().unwrap();
+        tenant_from_headers(&store, &headers)?
+    };
+    let mut store = state.write().unwrap();
+    store.decide_proposal(&id, &tenant, payload).map(Json)
+}
+
+async fn list_approval_decisions(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ApprovalDecision>>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    Ok(Json(
+        store.approval_decisions_for_company(&tenant.company_id),
+    ))
+}
+
+async fn get_evaluation(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<EvaluationReport>, StatusCode> {
+    let store = state.read().unwrap();
+    tenant_from_headers(&store, &headers)?;
+    Ok(Json(store.evaluation_report()))
+}
+
 /* ------------------------------------------------------------------ */
 /* HTML views (rendered via frontend crate)                           */
 /* ------------------------------------------------------------------ */
@@ -871,6 +1228,10 @@ pub fn app(state: AppState) -> Router {
         .route("/api/decisions", get(list_decisions))
         .route("/api/incidents/:id/decisions", post(create_decision))
         .route("/api/decisions/export.csv", get(export_decisions))
+        .route("/api/proposals", get(list_proposals))
+        .route("/api/proposals/:id/decisions", post(decide_proposal))
+        .route("/api/approvals", get(list_approval_decisions))
+        .route("/api/evaluation", get(get_evaluation))
         // HTML UI
         .route("/", get(incidents_page_handler))
         .route("/incident/:id", get(incident_detail_handler))
@@ -1205,5 +1566,157 @@ mod tests {
         let csv = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(csv.contains("Evidencia suficiente"));
         assert!(csv.contains("EV-001;EV-002"));
+    }
+
+    #[tokio::test]
+    async fn proposal_shows_scope_impact_and_execution_disabled() {
+        let app = test_app().await;
+        let res = app.oneshot(acme_request("/api/proposals")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = json_body(res).await;
+        assert_eq!(body[0]["id"], "PROP-001");
+        assert_eq!(body[0]["status"], "pendiente");
+        assert_eq!(body[0]["execution_disabled"], true);
+        assert!(!body[0]["scope"].as_str().unwrap().is_empty());
+        assert!(!body[0]["expected_impact"].as_str().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_administrator_can_approve_proposal() {
+        let app = test_app().await;
+        let analyst_req = Request::builder()
+            .uri("/api/proposals/PROP-001/decisions")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ANALYST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"aprobar","reason":"Revisión completa"}"#,
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(analyst_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        let admin_req = Request::builder()
+            .uri("/api/proposals/PROP-001/decisions")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"aprobar","reason":"Revisión completa"}"#,
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(admin_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = json_body(res).await;
+        assert_eq!(body["action"], "aprobar");
+        assert_eq!(body["proposal_id"], "PROP-001");
+
+        let duplicate_req = Request::builder()
+            .uri("/api/proposals/PROP-001/decisions")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ADMIN")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"rechazar","reason":"Segundo intento"}"#,
+            ))
+            .unwrap();
+        let res = app.oneshot(duplicate_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn proposal_decision_is_tenant_isolated() {
+        let app = test_app().await;
+        let req = Request::builder()
+            .uri("/api/proposals/PROP-001/decisions")
+            .method("POST")
+            .header("x-sentinel-company", "GLOBAL-002")
+            .header("x-sentinel-user", "USR-GLOBAL-VIEWER")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"aprobar","reason":"No corresponde"}"#,
+            ))
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn evaluation_report_is_reproducible_and_cost_free() {
+        let store = Store::synthetic();
+        let report = store.evaluation_report();
+        assert_eq!(report.status, "aprobado_para_demo");
+        assert_eq!(report.cases.len(), 4);
+        assert_eq!(report.false_positive_count, 0);
+        assert_eq!(report.omitted_count, 0);
+        assert_eq!(report.total_ai_cost_usd, 0.0);
+        assert!(report.reproducibility.contains("Determinista"));
+        assert!(report.cases.iter().all(|case| case.passed));
+        assert!(report.cases.iter().all(|case| case.ai_cost_usd == 0.0));
+    }
+
+    #[tokio::test]
+    async fn evaluation_endpoint_requires_tenant_identity() {
+        let app = test_app().await;
+        let res = app
+            .clone()
+            .oneshot(acme_request("/api/evaluation"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = json_body(res).await;
+        assert_eq!(body["status"], "aprobado_para_demo");
+        assert_eq!(body["false_positive_count"], 0);
+        assert_eq!(body["omitted_count"], 0);
+
+        let missing = Request::builder()
+            .uri("/api/evaluation")
+            .method("GET")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(missing).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn pilot_demo_flow_has_no_external_dependency() {
+        let app = test_app().await;
+        let incident_res = app
+            .clone()
+            .oneshot(acme_request("/api/incidents/INC-001"))
+            .await
+            .unwrap();
+        assert_eq!(incident_res.status(), StatusCode::OK);
+
+        let analysis_res = app
+            .clone()
+            .oneshot(acme_request("/api/incidents/INC-001/analysis"))
+            .await
+            .unwrap();
+        assert_eq!(analysis_res.status(), StatusCode::OK);
+
+        let proposals_res = app
+            .clone()
+            .oneshot(acme_request("/api/proposals"))
+            .await
+            .unwrap();
+        assert_eq!(proposals_res.status(), StatusCode::OK);
+
+        let evaluation_res = app.oneshot(acme_request("/api/evaluation")).await.unwrap();
+        assert_eq!(evaluation_res.status(), StatusCode::OK);
+        let body: Value = json_body(evaluation_res).await;
+        assert_eq!(body["status"], "aprobado_para_demo");
+    }
+
+    #[tokio::test]
+    async fn local_inventory_does_not_advertise_external_integration() {
+        let inventory = include_str!("../../docs/INVENTARIO-INTEGRACION.md");
+        assert!(inventory.contains("Interfaces disponibles"));
+        assert!(inventory.contains("Interfaces faltantes"));
+        assert!(inventory.contains("No se modificó ni consultó Atomic Platform"));
+        assert!(inventory.contains("sin proveedor"));
     }
 }

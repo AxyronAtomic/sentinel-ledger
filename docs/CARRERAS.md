@@ -132,29 +132,80 @@ Cyber Core queda fuera del alcance y no será una dependencia.
   un usuario lector recibió HTTP 403.
 
 ### 07. Aprobaciones
-- [ ] Mostrar propuestas con alcance e impacto esperado.
-- [ ] Permitir aprobar o rechazar según el rol.
-- [ ] Registrar cada decisión.
-- [ ] Mantener deshabilitada la ejecución sobre equipos reales.
+- [x] Mostrar propuestas con alcance e impacto esperado.
+- [x] Permitir aprobar o rechazar según el rol.
+- [x] Registrar cada decisión.
+- [x] Mantener deshabilitada la ejecución sobre equipos reales.
+
+#### Estado real de la carrera 07
+
+- Ejecutado: `cargo fmt --all && cargo test --workspace`
+- Resultado: 19 pruebas pasaron; 0 fallaron.
+- PROP-001 muestra alcance, impacto esperado y ejecución deshabilitada.
+- Solo `USR-ACME-ADMIN` puede aprobar o rechazar propuestas.
+- Las decisiones se registran con propuesta, incidente, empresa, autor, motivo y fecha.
+- Una propuesta resuelta no puede aprobarse o rechazarse nuevamente.
+- Verificado por HTTP en el puerto 3105:
+  la propuesta respondió como pendiente;
+  el rol analista recibió HTTP 403;
+  el administrador creó `APR-0001` con estado aprobado;
+  no se llamó ni ejecutó ninguna acción sobre equipos reales.
 
 ### 08. Evaluación
-- [ ] Preparar casos de referencia con resultados esperados.
-- [ ] Medir falsos positivos, casos omitidos y tiempo de revisión.
-- [ ] Registrar costo de IA por caso.
-- [ ] Documentar límites y resultados reproducibles.
+- [x] Preparar casos de referencia con resultados esperados.
+- [x] Medir falsos positivos, casos omitidos y tiempo de revisión.
+- [x] Registrar costo de IA por caso.
+- [x] Documentar límites y resultados reproducibles.
+
+#### Estado real de la carrera 08
+
+- Ejecutado: `cargo fmt --all && cargo test --workspace`
+- Resultado: 21 pruebas pasaron; 0 fallaron.
+- Preparados CASE-001 a CASE-004 con resultados esperados.
+- `/api/evaluation` reportó `aprobado_para_demo`.
+- Falsos positivos: 0.
+- Casos omitidos: 0.
+- Costo total de IA: USD 0.00.
+- Tiempo mediano observado: 0 ms en memoria para el analista local determinista.
+- Reproducibilidad documentada en [EVALUACION.md](EVALUACION.md).
+- Limitación: no mide precisión de modelos externos ni datos reales.
 
 ### 09. Piloto independiente
-- [ ] Completar la demo de principio a fin.
-- [ ] Preparar condiciones del piloto y guía de incorporación.
-- [ ] Generar un reporte de resultados y limitaciones.
-- [ ] Verificar que funciona sin Atomic Platform.
+- [x] Completar la demo de principio a fin.
+- [x] Preparar condiciones del piloto y guía de incorporación.
+- [x] Generar un reporte de resultados y limitaciones.
+- [x] Verificar que funciona sin Atomic Platform.
+
+#### Estado real de la carrera 09
+
+- Ejecutado: `cargo fmt --all && cargo test --workspace`
+- Resultado: 22 pruebas pasaron; 0 fallaron.
+- Guía y condiciones documentadas en [PILOTO.md](PILOTO.md).
+- Reporte documentado en [REPORTE-PILOTO.md](REPORTE-PILOTO.md).
+- Ejecutado sin variables externas adicionales en el puerto 3107.
+- Verificado panel, detalle, análisis y evaluación mediante HTTP.
+- `/api/evaluation` confirmó 0 falsos positivos y 0 casos omitidos.
+- No se encontró dependencia de código hacia AXYRON Atomic Platform.
+- No se realizó integración, pago, despliegue ni modificación de Atomic Platform.
+- Las carreras 01–09 quedan implementadas y verificadas; pendiente el trabajo
+  independiente externo de la carrera 02.
 
 ## Etapa 2 — Conexión con AXYRON Atomic Platform
 
 ### 10. Inventario de integración
 - [ ] Revisar cuentas, catálogo, pagos y facturas existentes.
-- [ ] Documentar interfaces disponibles y funciones faltantes.
-- [ ] Definir qué sistema será responsable de cada dato.
+- [x] Documentar interfaces disponibles y funciones faltantes.
+- [x] Definir qué sistema será responsable de cada dato.
+
+#### Estado real de la carrera 10
+
+- Inventario documentado en [INVENTARIO-INTEGRACION.md](INVENTARIO-INTEGRACION.md).
+- Se verificó que Sentinel Ledger no contiene cuentas, catálogo, pagos ni facturas.
+- Se documentaron las interfaces locales disponibles y las integraciones faltantes.
+- Se definió la propiedad propuesta de datos operativos y comerciales.
+- Bloqueo: no hay acceso autorizado ni interfaz disponible a cuentas, catálogo,
+  pagos y facturas existentes de Atomic Platform.
+- No se modificó ni consultó Atomic Platform.
 
 ### 11. Catálogo
 - [ ] Añadir Sentinel Ledger como producto independiente.

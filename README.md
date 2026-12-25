@@ -69,6 +69,13 @@ cargo test --workspace
 - `POST /api/incidents/INC-001/decisions` — registra confirmación o descarte
 - `GET /api/decisions` — consulta el historial sintético
 - `GET /api/decisions/export.csv` — exporta el historial en CSV
+- `GET /api/proposals` — muestra propuestas sintéticas
+- `POST /api/proposals/PROP-001/decisions` — aprueba o rechaza según rol
+- `GET /api/approvals` — consulta decisiones de aprobación
+- `GET /api/evaluation` — ejecuta casos sintéticos de referencia
+
+La propuesta sintética `PROP-001` solo puede aprobarse o rechazarse con
+`USR-ACME-ADMIN`. La aprobación no ejecuta ninguna acción ni modifica equipos.
 
 Las rutas JSON exigen dos cabeceras sintéticas:
 
@@ -91,3 +98,13 @@ SENTINEL_ANALYST_MODE=unavailable cargo run -p backend
 
 El resultado mantiene hechos e hipótesis vacíos y explica que no se generaron
 conclusiones.
+
+## Piloto independiente
+
+Consulta [la guía de incorporación](docs/PILOTO.md) y el
+[reporte de resultados y limitaciones](docs/REPORTE-PILOTO.md).
+
+## Integración
+
+El inventario y la responsabilidad por datos se documentan en
+[docs/INVENTARIO-INTEGRACION.md](docs/INVENTARIO-INTEGRACION.md).
