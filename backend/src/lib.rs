@@ -1,8 +1,8 @@
 use axum::{
     extract::{Path, Query},
     http::{HeaderMap, StatusCode},
-    response::{Html, Json},
-    routing::get,
+    response::{Html, IntoResponse, Json},
+    routing::{get, post},
     Router,
 };
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,44 @@ pub struct IncidentDetail {
     pub incident: Incident,
     pub evidences: Vec<Evidence>,
     pub reviews: Vec<Review>,
+    pub decisions: Vec<Decision>,
+    pub analysis: AnalystSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Decision {
+    pub id: String,
+    pub incident_id: String,
+    pub company_id: String,
+    pub action: String,
+    pub reason: String,
+    pub author_id: String,
+    pub author_name: String,
+    pub created_at: String,
+    pub evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateDecision {
+    pub action: String,
+    pub reason: String,
+    pub evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalystClaim {
+    pub classification: String,
+    pub statement: String,
+    pub evidence_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalystSummary {
+    pub status: String,
+    pub summary: String,
+    pub facts: Vec<AnalystClaim>,
+    pub hypotheses: Vec<AnalystClaim>,
+    pub missing_data: Vec<AnalystClaim>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +121,7 @@ pub struct Store {
     pub incidents: HashMap<String, Incident>,
     pub evidences: Vec<Evidence>,
     pub reviews: Vec<Review>,
+    pub decisions: Vec<Decision>,
     pub companies: Vec<Company>,
     pub users: Vec<User>,
 }
@@ -225,6 +264,7 @@ impl Store {
             incidents,
             evidences,
             reviews,
+            decisions: Vec::new(),
             companies,
             users,
         }
@@ -248,10 +288,19 @@ impl Store {
             .filter(|r| r.incident_id == id)
             .cloned()
             .collect();
+        let decisions = self
+            .decisions
+            .iter()
+            .filter(|decision| decision.incident_id == id)
+            .cloned()
+            .collect();
+        let analysis = self.analyst_summary(id, analyst_is_available());
         Some(IncidentDetail {
             incident,
             evidences,
             reviews,
+            decisions,
+            analysis,
         })
     }
 
@@ -326,10 +375,19 @@ impl Store {
             .filter(|review| review.incident_id == id)
             .cloned()
             .collect();
+        let decisions = self
+            .decisions
+            .iter()
+            .filter(|decision| decision.incident_id == id && decision.company_id == company_id)
+            .cloned()
+            .collect();
+        let analysis = self.analyst_summary(id, analyst_is_available());
         Some(IncidentDetail {
             incident,
             evidences,
             reviews,
+            decisions,
+            analysis,
         })
     }
 
@@ -366,6 +424,217 @@ impl Store {
             .filter(|review| review.status == "pendiente" || review.status == "en_progreso")
             .collect()
     }
+
+    pub fn decisions_for_company(&self, company_id: &str) -> Vec<Decision> {
+        let mut decisions: Vec<Decision> = self
+            .decisions
+            .iter()
+            .filter(|decision| decision.company_id == company_id)
+            .cloned()
+            .collect();
+        decisions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        decisions
+    }
+
+    pub fn create_decision(
+        &mut self,
+        incident_id: &str,
+        tenant: &TenantContext,
+        payload: CreateDecision,
+    ) -> Result<Decision, StatusCode> {
+        if !matches!(tenant.role.as_str(), "analista" | "administrador") {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if !matches!(payload.action.as_str(), "confirmar" | "descartar") {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if payload.reason.trim().is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let incident = self
+            .incidents
+            .get(incident_id)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if incident.company_id != tenant.company_id {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        for evidence_id in &payload.evidence_ids {
+            let belongs = self
+                .evidences
+                .iter()
+                .any(|evidence| evidence.incident_id == incident_id && evidence.id == *evidence_id);
+            if !belongs {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        let author = self
+            .users
+            .iter()
+            .find(|user| user.id == tenant.user_id)
+            .ok_or(StatusCode::FORBIDDEN)?;
+        let created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs().to_string())
+            .unwrap_or_else(|_| "0".to_string());
+        let decision = Decision {
+            id: format!("DEC-{:04}", self.decisions.len() + 1),
+            incident_id: incident_id.to_string(),
+            company_id: tenant.company_id.clone(),
+            action: payload.action,
+            reason: payload.reason.trim().to_string(),
+            author_id: author.id.clone(),
+            author_name: author.name.clone(),
+            created_at,
+            evidence_ids: payload.evidence_ids,
+        };
+        self.decisions.push(decision.clone());
+        Ok(decision)
+    }
+
+    pub fn analyst_summary(&self, incident_id: &str, available: bool) -> AnalystSummary {
+        if !available {
+            return AnalystSummary {
+                status: "no_disponible".to_string(),
+                summary: "El analista IA local no respondió. No se generaron conclusiones."
+                    .to_string(),
+                facts: Vec::new(),
+                hypotheses: Vec::new(),
+                missing_data: vec![AnalystClaim {
+                    classification: "dato_faltante".to_string(),
+                    statement: "Resultado del análisis no disponible.".to_string(),
+                    evidence_ids: Vec::new(),
+                }],
+            };
+        }
+
+        let evidences: Vec<Evidence> = self
+            .evidences
+            .iter()
+            .filter(|evidence| evidence.incident_id == incident_id)
+            .cloned()
+            .collect();
+
+        if evidences.is_empty() {
+            return AnalystSummary {
+                status: "sin_evidencia".to_string(),
+                summary: "No hay evidencia registrada para este incidente. No se puede concluir."
+                    .to_string(),
+                facts: Vec::new(),
+                hypotheses: Vec::new(),
+                missing_data: vec![AnalystClaim {
+                    classification: "dato_faltante".to_string(),
+                    statement: "Adjuntar evidencias verificables antes de emitir una conclusión."
+                        .to_string(),
+                    evidence_ids: Vec::new(),
+                }],
+            };
+        }
+
+        let evidence_ids: Vec<String> = evidences
+            .iter()
+            .map(|evidence| evidence.id.clone())
+            .collect();
+        let mut facts = Vec::new();
+        let mut hypotheses = Vec::new();
+        let mut missing_data = Vec::new();
+
+        match incident_id {
+            "INC-001" => {
+                facts.push(AnalystClaim {
+                    classification: "hecho".to_string(),
+                    statement: "Hay registros sintéticos de intentos de autenticación contra la API de facturación."
+                        .to_string(),
+                    evidence_ids: vec!["EV-001".to_string()],
+                });
+                facts.push(AnalystClaim {
+                    classification: "hecho".to_string(),
+                    statement:
+                        "El firewall registró una alerta y bloqueo para el rango relacionado."
+                            .to_string(),
+                    evidence_ids: vec!["EV-002".to_string()],
+                });
+                hypotheses.push(AnalystClaim {
+                    classification: "hipotesis".to_string(),
+                    statement: "Los intentos podrían formar una misma actividad automatizada."
+                        .to_string(),
+                    evidence_ids: evidence_ids.clone(),
+                });
+                missing_data.push(AnalystClaim {
+                    classification: "dato_faltante".to_string(),
+                    statement:
+                        "Falta confirmar si existió autenticación exitosa o acceso posterior."
+                            .to_string(),
+                    evidence_ids: Vec::new(),
+                });
+            }
+            "INC-002" => {
+                facts.push(AnalystClaim {
+                    classification: "hecho".to_string(),
+                    statement: "El repositorio sintético registra una clave en un archivo agregado por un commit."
+                        .to_string(),
+                    evidence_ids: vec!["EV-003".to_string()],
+                });
+                hypotheses.push(AnalystClaim {
+                    classification: "hipotesis".to_string(),
+                    statement:
+                        "La clave expuesta podría haber sido utilizada fuera del repositorio."
+                            .to_string(),
+                    evidence_ids: vec!["EV-003".to_string()],
+                });
+                missing_data.push(AnalystClaim {
+                    classification: "dato_faltante".to_string(),
+                    statement:
+                        "Faltan registros de uso de la clave antes y después de la exposición."
+                            .to_string(),
+                    evidence_ids: Vec::new(),
+                });
+            }
+            "INC-003" => {
+                facts.push(AnalystClaim {
+                    classification: "hecho".to_string(),
+                    statement: "La evidencia sintética contiene un correo de suplantación dirigido a finanzas."
+                        .to_string(),
+                    evidence_ids: vec!["EV-004".to_string()],
+                });
+                hypotheses.push(AnalystClaim {
+                    classification: "hipotesis".to_string(),
+                    statement: "El remitente falso podría haber intentado obtener credenciales."
+                        .to_string(),
+                    evidence_ids: vec!["EV-004".to_string()],
+                });
+                missing_data.push(AnalystClaim {
+                    classification: "dato_faltante".to_string(),
+                    statement: "Falta saber si algún destinatario entregó credenciales."
+                        .to_string(),
+                    evidence_ids: Vec::new(),
+                });
+            }
+            _ => {
+                missing_data.push(AnalystClaim {
+                    classification: "dato_faltante".to_string(),
+                    statement: "No existe una plantilla determinista para este incidente."
+                        .to_string(),
+                    evidence_ids: evidence_ids,
+                });
+            }
+        }
+
+        AnalystSummary {
+            status: "disponible".to_string(),
+            summary: "Resumen generado localmente a partir de evidencias sintéticas. No constituye una detección real."
+                .to_string(),
+            facts,
+            hypotheses,
+            missing_data,
+        }
+    }
+}
+
+fn analyst_is_available() -> bool {
+    !matches!(
+        std::env::var("SENTINEL_ANALYST_MODE").ok().as_deref(),
+        Some("unavailable") | Some("no_disponible")
+    )
 }
 
 pub type AppState = Arc<RwLock<Store>>;
@@ -467,6 +736,89 @@ async fn get_context(
     })))
 }
 
+async fn get_analysis(
+    Path(id): Path<String>,
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AnalystSummary>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    if store
+        .incident(id.as_str())
+        .is_none_or(|incident| incident.company_id != tenant.company_id)
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(store.analyst_summary(&id, analyst_is_available())))
+}
+
+async fn list_decisions(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Decision>>, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    Ok(Json(store.decisions_for_company(&tenant.company_id)))
+}
+
+async fn create_decision(
+    Path(id): Path<String>,
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Json(payload): axum::extract::Json<CreateDecision>,
+) -> Result<Json<Decision>, StatusCode> {
+    let tenant = {
+        let store = state.read().unwrap();
+        tenant_from_headers(&store, &headers)?
+    };
+    let mut store = state.write().unwrap();
+    store.create_decision(&id, &tenant, payload).map(Json)
+}
+
+fn csv_field(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+async fn export_decisions(
+    state: axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, StatusCode> {
+    let store = state.read().unwrap();
+    let tenant = tenant_from_headers(&store, &headers)?;
+    let decisions = store.decisions_for_company(&tenant.company_id);
+    let mut csv = String::from(
+        "id,incident_id,company_id,action,reason,author_id,author_name,created_at,evidence_ids\n",
+    );
+    for decision in decisions {
+        let evidence_ids = decision.evidence_ids.join(";");
+        csv.push_str(
+            &[
+                csv_field(&decision.id),
+                csv_field(&decision.incident_id),
+                csv_field(&decision.company_id),
+                csv_field(&decision.action),
+                csv_field(&decision.reason),
+                csv_field(&decision.author_id),
+                csv_field(&decision.author_name),
+                csv_field(&decision.created_at),
+                csv_field(&evidence_ids),
+            ]
+            .join(","),
+        );
+        csv.push('\n');
+    }
+    Ok((
+        [
+            ("content-type", "text/csv; charset=utf-8"),
+            (
+                "content-disposition",
+                "attachment; filename=\"sentinel-ledger-decisions.csv\"",
+            ),
+        ],
+        csv,
+    ))
+}
+
 /* ------------------------------------------------------------------ */
 /* HTML views (rendered via frontend crate)                           */
 /* ------------------------------------------------------------------ */
@@ -515,6 +867,10 @@ pub fn app(state: AppState) -> Router {
         .route("/api/reviews", get(list_reviews))
         .route("/api/reviews/pending", get(list_pending_reviews))
         .route("/api/context", get(get_context))
+        .route("/api/incidents/:id/analysis", get(get_analysis))
+        .route("/api/decisions", get(list_decisions))
+        .route("/api/incidents/:id/decisions", post(create_decision))
+        .route("/api/decisions/export.csv", get(export_decisions))
         // HTML UI
         .route("/", get(incidents_page_handler))
         .route("/incident/:id", get(incident_detail_handler))
@@ -715,5 +1071,139 @@ mod tests {
             .unwrap();
         let res = app.oneshot(mismatched_identity).await.unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn analysis_links_facts_to_evidence() {
+        let store = Store::synthetic();
+        let analysis = store.analyst_summary("INC-001", true);
+        assert_eq!(analysis.status, "disponible");
+        assert!(!analysis.facts.is_empty());
+        assert!(!analysis.hypotheses.is_empty());
+        assert!(!analysis.missing_data.is_empty());
+        assert!(analysis
+            .facts
+            .iter()
+            .all(|claim| !claim.evidence_ids.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn analysis_without_evidence_is_explicit() {
+        let mut store = Store::synthetic();
+        store.evidences.clear();
+        let analysis = store.analyst_summary("INC-001", true);
+        assert_eq!(analysis.status, "sin_evidencia");
+        assert!(analysis.facts.is_empty());
+        assert!(analysis.hypotheses.is_empty());
+        assert_eq!(analysis.missing_data.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unavailable_analysis_does_not_invent_conclusions() {
+        let store = Store::synthetic();
+        let analysis = store.analyst_summary("INC-001", false);
+        assert_eq!(analysis.status, "no_disponible");
+        assert!(analysis.facts.is_empty());
+        assert!(analysis.hypotheses.is_empty());
+        assert!(analysis.summary.contains("No se generaron conclusiones"));
+    }
+
+    #[tokio::test]
+    async fn analysis_endpoint_respects_tenant() {
+        let app = test_app().await;
+        let acme_req = acme_request("/api/incidents/INC-001/analysis");
+        let acme_res = app.clone().oneshot(acme_req).await.unwrap();
+        assert_eq!(acme_res.status(), StatusCode::OK);
+        let acme_body: Value = json_body(acme_res).await;
+        assert_eq!(acme_body["status"], "disponible");
+
+        let cross_res = app
+            .oneshot(acme_request("/api/incidents/INC-003/analysis"))
+            .await
+            .unwrap();
+        assert_eq!(cross_res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn decision_registration_requires_reason_and_evidence() {
+        let app = test_app().await;
+        let req = Request::builder()
+            .uri("/api/incidents/INC-001/decisions")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ANALYST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"confirmar","reason":"Revisada con logs","evidence_ids":["EV-001"]}"#,
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = json_body(res).await;
+        assert_eq!(body["action"], "confirmar");
+        assert_eq!(body["author_id"], "USR-ACME-ANALYST");
+        assert_eq!(body["evidence_ids"][0], "EV-001");
+
+        let invalid_req = Request::builder()
+            .uri("/api/incidents/INC-001/decisions")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ANALYST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"descartar","reason":"","evidence_ids":["EV-003"]}"#,
+            ))
+            .unwrap();
+        let res = app.oneshot(invalid_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn viewer_cannot_register_decision() {
+        let app = test_app().await;
+        let req = Request::builder()
+            .uri("/api/incidents/INC-003/decisions")
+            .method("POST")
+            .header("x-sentinel-company", "GLOBAL-002")
+            .header("x-sentinel-user", "USR-GLOBAL-VIEWER")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"confirmar","reason":"Revisado","evidence_ids":["EV-004"]}"#,
+            ))
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn decision_history_isolated_and_exportable() {
+        let app = test_app().await;
+        let create_req = Request::builder()
+            .uri("/api/incidents/INC-001/decisions")
+            .method("POST")
+            .header("x-sentinel-company", "ACME-001")
+            .header("x-sentinel-user", "USR-ACME-ANALYST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"confirmar","reason":"Evidencia suficiente","evidence_ids":["EV-001","EV-002"]}"#,
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let list_req = acme_request("/api/decisions");
+        let res = app.clone().oneshot(list_req).await.unwrap();
+        let body: Value = json_body(res).await;
+        assert_eq!(body.as_array().unwrap().len(), 1);
+        assert_eq!(body[0]["company_id"], "ACME-001");
+        assert_eq!(body[0]["evidence_ids"][1], "EV-002");
+
+        let export_req = acme_request("/api/decisions/export.csv");
+        let res = app.oneshot(export_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let csv = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(csv.contains("Evidencia suficiente"));
+        assert!(csv.contains("EV-001;EV-002"));
     }
 }

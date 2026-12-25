@@ -122,7 +122,73 @@ ${data.evidences.length ? '<table><thead><tr><th>ID</th><th>Tipo</th><th>Descrip
 <div class="card">
 ${data.reviews.length ? '<table><thead><tr><th>ID</th><th>Revisor</th><th>Estado</th><th>Notas</th><th>Fecha</th></tr></thead><tbody>' + data.reviews.map(rv => `<tr><td>${rv.id}</td><td>${rv.reviewer}</td><td><span class="badge badge-${rv.status.replace('_','-')}">${rv.status}</span></td><td>${rv.notes}</td><td>${rv.created_at}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Sin revisiones.</p>'}
 </div>
+<h2>Análisis del analista IA local</h2>
+<div class="card">
+  <p><strong>Estado:</strong> ${data.analysis.status}</p>
+  <p>${data.analysis.summary}</p>
+  <h3>Hechos</h3>
+  ${data.analysis.facts.length ? data.analysis.facts.map(claim => `<p>${claim.statement}<br/><span class="small">Evidencia: ${claim.evidence_ids.join(', ') || 'ninguna'}</span></p>`).join('') : '<p class="empty">Sin hechos concluidos.</p>'}
+  <h3>Hipótesis</h3>
+  ${data.analysis.hypotheses.length ? data.analysis.hypotheses.map(claim => `<p>${claim.statement}<br/><span class="small">Evidencia: ${claim.evidence_ids.join(', ') || 'ninguna'}</span></p>`).join('') : '<p class="empty">Sin hipótesis disponibles.</p>'}
+  <h3>Datos faltantes</h3>
+  ${data.analysis.missing_data.length ? data.analysis.missing_data.map(claim => `<p>${claim.statement}</p>`).join('') : '<p class="empty">No se registraron datos faltantes.</p>'}
+</div>
+<h2>Historial de decisiones</h2>
+<div class="card" id="decisions-list">
+${data.decisions.length ? '<table><thead><tr><th>ID</th><th>Acción</th><th>Motivo</th><th>Autor</th><th>Fecha (epoch)</th><th>Evidencias</th></tr></thead><tbody>' + data.decisions.map(decision => `<tr><td>${decision.id}</td><td>${decision.action}</td><td>${decision.reason}</td><td>${decision.author_name}</td><td>${decision.created_at}</td><td>${decision.evidence_ids.join(', ') || 'ninguna'}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Sin decisiones registradas.</p>'}
+</div>
+<h2>Registrar decisión sintética</h2>
+<div class="card">
+  <label>Acción
+    <select id="decision-action"><option value="confirmar">Confirmar</option><option value="descartar">Descartar</option></select>
+  </label>
+  <label>Motivo<br/><textarea id="decision-reason" rows="3" style="width:100%"></textarea></label>
+  <label>Evidencias
+    <select id="decision-evidence" multiple style="width:100%">
+      ${data.evidences.map(ev => `<option value="${ev.id}">${ev.id} — ${ev.description}</option>`).join('')}
+    </select>
+  </label>
+  <button id="decision-submit" type="button">Registrar decisión</button>
+  <button id="decision-export" type="button">Exportar CSV</button>
+  <p id="decision-result" class="small"></p>
+</div>
 `;
+const tenantParams = new URLSearchParams(window.location.search);
+const tenantHeaders = {
+  'Content-Type': 'application/json',
+  'X-Sentinel-Company': tenantParams.get('company') || 'ACME-001',
+  'X-Sentinel-User': tenantParams.get('user') || 'USR-ACME-ANALYST'
+};
+document.getElementById('decision-submit').addEventListener('click', async () => {
+  const evidenceIds = Array.from(document.getElementById('decision-evidence').selectedOptions).map(option => option.value);
+  const response = await fetch(`/api/incidents/${data.incident.id}/decisions`, {
+    method: 'POST',
+    headers: tenantHeaders,
+    body: JSON.stringify({
+      action: document.getElementById('decision-action').value,
+      reason: document.getElementById('decision-reason').value,
+      evidence_ids: evidenceIds
+    })
+  });
+  document.getElementById('decision-result').textContent = response.ok
+    ? 'Decisión registrada localmente.'
+    : 'No se pudo registrar: ' + await response.text();
+  if (response.ok) window.location.reload();
+});
+document.getElementById('decision-export').addEventListener('click', async () => {
+  const response = await fetch('/api/decisions/export.csv', { headers: tenantHeaders });
+  if (!response.ok) {
+    document.getElementById('decision-result').textContent = 'No se pudo exportar.';
+    return;
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'sentinel-ledger-decisions.csv';
+  link.click();
+  URL.revokeObjectURL(url);
+});
 </script>
 </body>
 </html>"#;

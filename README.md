@@ -65,6 +65,10 @@ cargo test --workspace
 - `/api/evidences` — evidencias
 - `/api/reviews/pending` — revisiones pendientes
 - `/api/context` — empresa y usuario autenticado
+- `/api/incidents/INC-001/analysis` — resumen determinista clasificado
+- `POST /api/incidents/INC-001/decisions` — registra confirmación o descarte
+- `GET /api/decisions` — consulta el historial sintético
+- `GET /api/decisions/export.csv` — exporta el historial en CSV
 
 Las rutas JSON exigen dos cabeceras sintéticas:
 
@@ -73,3 +77,17 @@ Las rutas JSON exigen dos cabeceras sintéticas:
 
 La identidad debe pertenecer a la empresa indicada. Los usuarios son datos de demo,
 no representan autenticación real ni contraseñas.
+
+## Estado del analista IA local
+
+El resumen es determinista y se genera a partir de las evidencias sintéticas.
+No usa proveedores externos ni claves.
+
+Para demostrar el estado de no disponibilidad:
+
+```bash
+SENTINEL_ANALYST_MODE=unavailable cargo run -p backend
+```
+
+El resultado mantiene hechos e hipótesis vacíos y explica que no se generaron
+conclusiones.

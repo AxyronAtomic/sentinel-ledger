@@ -93,15 +93,43 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 - Verificado: el acceso ACME a INC-003 respondió HTTP 404.
 
 ### 05. Analista IA
-- [ ] Generar resúmenes de casos de ejemplo.
-- [ ] Vincular afirmaciones con evidencias.
-- [ ] Distinguir hechos, hipótesis y datos faltantes.
-- [ ] Mostrar un estado claro si el modelo no responde.
+- [x] Generar resúmenes de casos de ejemplo.
+- [x] Vincular afirmaciones con evidencias.
+- [x] Distinguir hechos, hipótesis y datos faltantes.
+- [x] Mostrar un estado claro si el modelo no responde.
+
+#### Estado real de la carrera 05
+
+- Ejecutado: `cargo fmt --all && cargo test --workspace`
+- Resultado: 13 pruebas pasaron; 0 fallaron.
+- Implementado un analista local determinista sin proveedor externo ni clave.
+- INC-001 vincula hechos y hipótesis con EV-001 y EV-002.
+- INC-002 vincula el análisis con EV-003.
+- INC-003 vincula el análisis con EV-004.
+- Los datos faltantes se presentan por separado y sin evidencia inventada.
+- Ejecutado en modo disponible en el puerto 3102:
+  `/api/incidents/INC-001/analysis` respondió `status: disponible`.
+- Ejecutado con `SENTINEL_ANALYST_MODE=unavailable` en el puerto 3103:
+  respondió `status: no_disponible`, con hechos e hipótesis vacíos.
 
 ### 06. Historial de decisiones
-- [ ] Registrar confirmaciones y descartes con motivo, autor y fecha.
-- [ ] Permitir consultar y exportar el historial.
-- [ ] Verificar que las decisiones quedan asociadas a su evidencia.
+- [x] Registrar confirmaciones y descartes con motivo, autor y fecha.
+- [x] Permitir consultar y exportar el historial.
+- [x] Verificar que las decisiones quedan asociadas a su evidencia.
+
+#### Estado real de la carrera 06
+
+- Ejecutado: `cargo fmt --all && cargo test --workspace`
+- Resultado: 16 pruebas pasaron; 0 fallaron.
+- Implementado `POST /api/incidents/:id/decisions`.
+- Implementado `GET /api/decisions` y `GET /api/decisions/export.csv`.
+- Las decisiones conservan incidente, empresa, acción, motivo, autor, fecha epoch
+  e identificadores de evidencia.
+- Solo roles `analista` y `administrador` pueden registrar decisiones.
+- Verificado por HTTP en el puerto 3104:
+  la decisión sintética quedó asociada a EV-001 y EV-002;
+  el historial y el CSV fueron consultables;
+  un usuario lector recibió HTTP 403.
 
 ### 07. Aprobaciones
 - [ ] Mostrar propuestas con alcance e impacto esperado.
