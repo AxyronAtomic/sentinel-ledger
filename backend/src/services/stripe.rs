@@ -1,0 +1,192 @@
+use crate::{
+    config::StripeConfig,
+    error::{AppError, AppResult},
+};
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckoutSessionResponse {
+    pub id: String,
+    pub url: Option<String>,
+}
+
+pub struct StripeClient<'a> {
+    http: &'a reqwest::Client,
+    config: &'a StripeConfig,
+}
+
+impl<'a> StripeClient<'a> {
+    pub fn new(http: &'a reqwest::Client, config: &'a StripeConfig) -> Self {
+        Self { http, config }
+    }
+
+    fn endpoint(&self, path: &str) -> String {
+        format!("{}/v1/{}", self.config.api_base.trim_end_matches('/'), path)
+    }
+
+    pub async fn create_customer(
+        &self,
+        company_id: &str,
+        email: &str,
+        name: &str,
+    ) -> AppResult<String> {
+        let form = [
+            ("email", email.to_string()),
+            ("name", name.to_string()),
+            ("metadata[company_id]", company_id.to_string()),
+        ];
+        let response = self
+            .http
+            .post(self.endpoint("customers"))
+            .bearer_auth(&self.config.secret_key)
+            .header("Idempotency-Key", format!("customer-{company_id}"))
+            .form(&form)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "stripe customer request failed");
+                AppError::service_unavailable("no se pudo contactar con Stripe")
+            })?;
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        if !status.is_success() {
+            tracing::error!(%status, body = %body, "stripe customer error");
+            return Err(AppError::service_unavailable(
+                "Stripe rechazó la creación del cliente",
+            ));
+        }
+        body.get("id")
+            .and_then(|value| value.as_str())
+            .map(|value| value.to_string())
+            .ok_or_else(|| AppError::internal("respuesta de Stripe sin id de cliente"))
+    }
+
+    pub async fn create_checkout_session(
+        &self,
+        customer_id: &str,
+        company_id: &str,
+        base_url: &str,
+    ) -> AppResult<CheckoutSessionResponse> {
+        let price_id = self
+            .config
+            .price_id
+            .as_deref()
+            .ok_or_else(|| AppError::service_unavailable("STRIPE_PRICE_ID no configurado"))?;
+        let success_url = format!("{}/portal?checkout=success", base_url.trim_end_matches('/'));
+        let cancel_url = format!("{}/portal?checkout=cancel", base_url.trim_end_matches('/'));
+        let form = [
+            ("mode", "subscription".to_string()),
+            ("customer", customer_id.to_string()),
+            ("client_reference_id", company_id.to_string()),
+            ("line_items[0][price]", price_id.to_string()),
+            ("line_items[0][quantity]", "1".to_string()),
+            ("success_url", success_url),
+            ("cancel_url", cancel_url),
+            ("metadata[company_id]", company_id.to_string()),
+            (
+                "subscription_data[metadata][company_id]",
+                company_id.to_string(),
+            ),
+            ("allow_promotion_codes", "true".to_string()),
+        ];
+        let response = self
+            .http
+            .post(self.endpoint("checkout/sessions"))
+            .bearer_auth(&self.config.secret_key)
+            .header(
+                "Idempotency-Key",
+                format!(
+                    "checkout-{company_id}-{}",
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or_default()
+                ),
+            )
+            .form(&form)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "stripe checkout request failed");
+                AppError::service_unavailable("no se pudo contactar con Stripe")
+            })?;
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        if !status.is_success() {
+            tracing::error!(%status, body = %body, "stripe checkout error");
+            return Err(AppError::service_unavailable(
+                "Stripe rechazó la sesión de checkout",
+            ));
+        }
+        let id = body
+            .get("id")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| AppError::internal("respuesta de Stripe sin id de sesión"))?
+            .to_string();
+        let url = body
+            .get("url")
+            .and_then(|value| value.as_str())
+            .map(|value| value.to_string());
+        Ok(CheckoutSessionResponse { id, url })
+    }
+}
+
+/// Verifica la firma `Stripe-Signature` y devuelve el evento JSON.
+pub fn verify_webhook_signature(
+    secret: &str,
+    payload: &[u8],
+    signature_header: &str,
+) -> AppResult<serde_json::Value> {
+    let mut timestamp: Option<i64> = None;
+    let mut signatures: Vec<String> = Vec::new();
+    for part in signature_header.split(',') {
+        let mut pieces = part.trim().splitn(2, '=');
+        match (pieces.next(), pieces.next()) {
+            (Some("t"), Some(value)) => timestamp = value.parse::<i64>().ok(),
+            (Some("v1"), Some(value)) => signatures.push(value.to_string()),
+            _ => {}
+        }
+    }
+    let timestamp = timestamp.ok_or_else(|| AppError::bad_request("firma Stripe sin timestamp"))?;
+    if signatures.is_empty() {
+        return Err(AppError::bad_request("firma Stripe sin v1"));
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    if (now - timestamp).abs() > 300 {
+        return Err(AppError::bad_request(
+            "timestamp de webhook fuera de tolerancia",
+        ));
+    }
+
+    let signed_payload = [timestamp.to_string().as_bytes(), b".", payload].concat();
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+        .map_err(|_| AppError::internal("secreto de webhook inválido"))?;
+    mac.update(&signed_payload);
+    let valid = signatures.iter().any(|signature| {
+        hex::decode(signature)
+            .ok()
+            .is_some_and(|bytes| mac.clone().verify_slice(&bytes).is_ok())
+    });
+    if !valid {
+        return Err(AppError::bad_request("firma Stripe inválida"));
+    }
+
+    serde_json::from_slice(payload)
+        .map_err(|_| AppError::bad_request("payload de webhook inválido"))
+}
+
+pub fn sign_webhook_payload(secret: &str, timestamp: i64, payload: &[u8]) -> String {
+    let signed_payload = [timestamp.to_string().as_bytes(), b".", payload].concat();
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac key");
+    mac.update(&signed_payload);
+    let signature = hex::encode(mac.finalize().into_bytes());
+    format!("t={timestamp},v1={signature}")
+}

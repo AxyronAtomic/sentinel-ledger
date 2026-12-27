@@ -5,8 +5,8 @@
 La revisión se realizó sobre Sentinel Ledger local. No se encontró código, datos ni
 configuración de cuentas, catálogo, pagos o facturas de AXYRON Atomic Platform.
 
-No se modificó ni consultó Atomic Platform. Las conclusiones comerciales pendientes
-requieren acceso autorizado al repositorio o entorno correspondiente.
+No se modificó ni consultó Atomic Platform. El lanzamiento de la primera versión
+será independiente; su integración se considera para versiones posteriores.
 
 ## Inventario local existente
 
@@ -17,13 +17,13 @@ requieren acceso autorizado al repositorio o entorno correspondiente.
 | Incidentes | Memoria local sintética | Sentinel Ledger |
 | Evidencias | Memoria local sintética | Sentinel Ledger |
 | Decisiones operativas | Memoria local sintética | Sentinel Ledger |
-| Precio piloto | Hipótesis de $500 USD por empresa y mes | Atomic Platform, si se aprueba |
-| Plan comercial | No implementado | Atomic Platform |
-| Plazas | Hipótesis de hasta 10, sin persistencia | Atomic Platform |
-| Suscripción | No implementada | Atomic Platform |
-| Pago | No implementado; sin proveedor | Atomic Platform |
-| Factura | No implementada | Atomic Platform |
-| Activación comercial | No implementada | Atomic Platform |
+| Precio piloto | No definido hasta medir el costo de operación y el uso de IA | Sentinel Ledger |
+| Plan comercial | No implementado para el lanzamiento independiente | Sentinel Ledger; integración comercial de Atomic Platform en versión futura |
+| Equipos contratados | Sin precio ni control de producción | Sentinel Ledger |
+| Suscripción | No implementada | Pendiente definir |
+| Pago | Stripe Checkout y webhooks configurables | Configurar claves y precio |
+| Factura | No implementada | Pendiente definir |
+| Activación comercial | No implementada | Pendiente definir |
 
 ## Interfaces disponibles
 
@@ -54,14 +54,18 @@ requieren acceso autorizado al repositorio o entorno correspondiente.
 |---|---|
 | Incidente, evidencia, análisis y decisión operativa | Sentinel Ledger |
 | Rol operativo del usuario | Sentinel Ledger |
-| Cuenta comercial, plan y plazas | Atomic Platform |
-| Pago confirmado y factura | Atomic Platform |
-| Estado de acceso derivado del plan | Atomic Platform |
+| Cuenta comercial, plan y equipos | Sentinel Ledger para la primera versión independiente |
+| Pago confirmado y factura | Sin implementación real en la primera versión |
+| Estado de acceso derivado del plan | Sentinel Ledger para la primera versión independiente |
 | Permisos operativos dentro de Sentinel Ledger | Sentinel Ledger |
 
 ## Bloqueos externos
 
-- Falta acceso autorizado a cuentas, catálogo, pagos y facturas existentes.
-- Falta una decisión aprobada sobre el precio piloto.
-- Faltan contratos o rutas técnicas de Atomic Platform.
-- No usar credenciales ni servicios de pago en esta etapa.
+- La API local FreeLLMAPI fue identificada en `http://127.0.0.1:3001`; el
+  endpoint de evaluación está implementado, pero falta elegir el modelo,
+  configurar una clave nueva de forma segura y ejecutar la medición real.
+- El precio queda pendiente hasta medir infraestructura, tokens, latencia,
+  retención y soporte.
+- Atomic Platform no es requisito para el lanzamiento independiente. Su
+  integración comercial se planifica para versiones posteriores.
+- No se autorizan servicios de pago ni uso de cuota pagada para esta medición.

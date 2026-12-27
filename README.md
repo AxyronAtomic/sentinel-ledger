@@ -1,142 +1,232 @@
 # Sentinel Ledger
 
-Sentinel Ledger es una demo B2B local para revisar incidentes, consultar evidencias
-y registrar decisiones. Los datos incluidos son sintéticos y el proyecto no ejecuta
-acciones de contención ni se conecta con sistemas reales.
+Aplicación B2B para revisar incidentes, consultar evidencias y registrar
+decisiones con trazabilidad multi-tenant. El backend usa Rust/Axum,
+PostgreSQL (sqlx), autenticación JWT con bcrypt, refresh tokens, claves de API,
+Stripe Checkout/Webhooks, logging estructurado con tracing y métricas
+Prometheus.
+
+La demo local anterior sigue disponible como datos semilla opcionales
+(`SEED_DEMO_DATA=true`) y cabeceras heredadas (`X-Sentinel-Company` /
+`X-Sentinel-User`) controladas por `LEGACY_TENANT_HEADERS`; en producción ambas
+deben permanecer desactivadas.
 
 ## Tecnología
 
-- Rust 1.100 o compatible
-- Axum 0.7
-- Tokio
-- Workspace Cargo sin una base de datos externa
+- Rust 1.90+ (probado con 1.100)
+- Axum 0.7 + Tokio
+- PostgreSQL 16 + sqlx 0.8 (migraciones reversibles `.up.sql` / `.down.sql`)
+- JWT (`jsonwebtoken`) + bcrypt + refresh tokens revocables/rotativos
+- Stripe (Checkout Sessions, clientes con `metadata.company_id`, webhooks
+  firmados) mediante API REST oficial configurable con `STRIPE_API_BASE`
+- Prometheus (`/metrics`) + tracing JSON/texto
 
-La decisión prioriza una instalación local pequeña y reproducible.
+> Nota sobre dependencias: el crate `stripe` no publica la versión 0.70
+> indicada (solo existe 0.0.5, obsoleto), por lo que la integración usa un
+> cliente HTTP compatible con stripe-mock. `sqlx` se fijó en 0.8 porque 0.7.4
+> no compila con Rust 1.100.
 
-## Requisitos
-
-- Rust y Cargo disponibles en `PATH`
-- Puerto local `3000` libre
-
-## Instalación limpia
-
-```bash
-cargo fetch
-cargo build --workspace
-```
-
-## Arranque
-
-Desde la raíz del repositorio:
+## Instalación local
 
 ```bash
-cargo run -p backend
+# 1. Crear la base de datos (o usar docker compose up db)
+createdb sentinel
+
+# 2. Exportar entorno
+cp .env.example .env.local
+# Edita .env.local y carga las variables en tu shell:
+set -a; source .env.local; set +a
+
+# 3. Aplicar migraciones
+cargo run -p backend -- --migrate
+
+# 4. Compilar y ejecutar
+cargo build --release -p backend
+SEED_DEMO_DATA=true LEGACY_TENANT_HEADERS=true cargo run --release -p backend
 ```
 
-Abre `http://127.0.0.1:3000/`.
+Al arrancar, el binario aplica las migraciones pendientes automáticamente. El
+seed sintético solo se inserta si la base está vacía y `SEED_DEMO_DATA=true`.
 
-Para cambiar la dirección de escucha sin modificar el código:
+`.env.example` es la plantilla versionada. Los archivos `.env`, `.env.local` y
+`.env.production` están ignorados por git para evitar subir secretos; cópialos
+desde la plantilla y completa los valores reales fuera del repositorio.
+
+Con `SEED_DEMO_DATA=true` se crean usuarios de demo con contraseña
+`DemoPass123!`: `admin@acme.test`, `analista@acme.test` y `lector@global.test`.
+
+## Variables de entorno
 
 ```bash
-cp .env.example .env
-export SENTINEL_LEDGER_ADDR=127.0.0.1:3000
-cargo run -p backend
+DATABASE_URL=postgresql://user:pass@localhost/sentinel
+JWT_SECRET=una_clave_secreta_muy_larga_aqui
+JWT_EXPIRES_IN=24h
+JWT_REFRESH_EXPIRES_IN=30d
+STRIPE_SECRET_KEY=sk_live_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+STRIPE_PRODUCT_ID=prod_...
+STRIPE_PRICE_ID=price_...
+STRIPE_API_BASE=https://api.stripe.com
+BASE_URL=https://sentinel.example.com
+REDIS_URL=redis://127.0.0.1:6379
+LEGACY_TENANT_HEADERS=false
+SEED_DEMO_DATA=false
+RUST_LOG=sentinel_backend=info,tower_http=info
+LOG_FORMAT=json
 ```
 
-El archivo `.env` es opcional; esta demo no carga archivos `.env`
-automáticamente. Exporta la variable en tu terminal o úsala directamente:
+En `ENVIRONMENT=production` el arranque falla si `JWT_SECRET` falta o tiene
+menos de 32 caracteres.
 
-```bash
-SENTINEL_LEDGER_ADDR=127.0.0.1:3100 cargo run -p backend
-```
+## Autenticación
 
-## Pruebas
+- `POST /api/auth/register` — registro con email/contraseña (bcrypt). Crea una
+  empresa nueva con rol `administrador`; con `company_id` existente se une como
+  `lector` (el flujo de invitaciones queda como mejora futura).
+- `POST /api/auth/login` — devuelve `access_token`, `refresh_token`, `user` y
+  establece cookies de sesión `HttpOnly` (`sentinel_access`, `sentinel_refresh`
+  y `sentinel_csrf`).
+- `POST /api/auth/refresh` — rota el refresh token (el anterior queda revocado).
+  Acepta la cookie `sentinel_refresh` + cabecera `X-CSRF-Token`, o
+  `refresh_token` en el cuerpo para clientes API.
+- `POST /api/auth/logout` — revoca el refresh token y limpia las cookies.
+- `GET /api/users/me` — perfil del usuario autenticado (requiere cookie o
+  Bearer JWT).
+- `GET/POST /api/keys`, `DELETE /api/keys/:id` — claves de API (`sl_...`), solo
+  se muestra la clave una vez; se guarda el hash SHA-256.
 
-```bash
-cargo test --workspace
-```
+El middleware valida `Authorization: Bearer <jwt>`, añade `current_user` al
+request y, si el token está por expirar o expiró y llega `X-Refresh-Token`,
+rota el refresh y devuelve `X-Access-Token`, `X-Refresh-Token` y `X-Expires-In`.
+También acepta API keys `Bearer sl_...`.
+
+El panel web usa `/login` para iniciar sesión o registrar una empresa. El
+navegador no guarda tokens en `localStorage`: el servidor emite cookies
+`HttpOnly` (`SameSite=Lax`/`Strict`), la mutación exige doble-submit CSRF
+(`sentinel_csrf` + `X-CSRF-Token`) y el middleware renueva la sesión con la
+cookie de refresh. El JavaScript y CSS se sirven como archivos estáticos
+(`/static/*`), por lo que la CSP no necesita `'unsafe-inline'`. Las páginas `/`,
+`/incident/:id` y `/portal` ya no resuelven el tenant por query params ni
+incrustan datos; el servidor tampoco las usa como fuente de autorización.
+
+Las rutas de login y registro tienen límite de intentos por cliente (30/minuto).
+Con `REDIS_URL` configurado el contador es atómico y compartido entre réplicas;
+si Redis no está disponible se usa un respaldo local en memoria. Todas las
+respuestas incluyen cabeceras de seguridad (`CSP`, `X-Frame-Options`,
+`nosniff`, `Referrer-Policy`, `Permissions-Policy`, `no-store` y HSTS en
+producción).
+
+Los clientes API pueden seguir usando `Authorization: Bearer` y recibir los
+tokens en el JSON; el panel del navegador solo utiliza cookies `HttpOnly`.
 
 ## Endpoints principales
 
-- `/?company=ACME-001&user=USR-ACME-ANALYST` — panel HTML de incidentes sintéticos
-- `/incident/INC-001?company=ACME-001&user=USR-ACME-ANALYST` — detalle de ejemplo
-- `/api/incidents` — lista JSON
-- `/api/incidents/INC-001` — detalle JSON
-- `/api/evidences` — evidencias
-- `/api/reviews/pending` — revisiones pendientes
-- `/api/context` — empresa y usuario autenticado
-- `/api/incidents/INC-001/analysis` — resumen determinista clasificado
-- `POST /api/incidents/INC-001/decisions` — registra confirmación o descarte
-- `GET /api/decisions` — consulta el historial sintético
-- `GET /api/decisions/export.csv` — exporta el historial en CSV
-- `GET /api/proposals` — muestra propuestas sintéticas
-- `POST /api/proposals/PROP-001/decisions` — aprueba o rechaza según rol
-- `GET /api/approvals` — consulta decisiones de aprobación
-- `GET /api/evaluation` — ejecuta casos sintéticos de referencia
+- `GET /health`, `GET /metrics` — salud y métricas Prometheus.
+- Panel HTML: `/login`, `/`, `/incident/:id`, `/portal` (requieren sesión en
+  el navegador) y `/comercial` (público). Activos en `/static/*`.
+- `GET/POST /api/incidents`, `GET /api/incidents/:id`,
+  `GET /api/incidents/:id/analysis`,
+  `POST /api/incidents/:id/evidences`, `POST /api/incidents/:id/reviews`,
+  `POST /api/incidents/:id/decisions`.
+- `GET /api/evidences`, `GET /api/reviews`, `GET /api/reviews/pending`,
+  `GET /api/context`.
+- `GET /api/decisions`, `GET /api/decisions/export.csv`.
+- `GET /api/proposals`, `POST /api/proposals/:id/decisions`, `GET /api/approvals`.
+- `GET /api/evaluation`, `GET /api/catalog`.
+- `GET /api/subscriptions`, `POST /api/subscriptions/:company_id/action`,
+  `GET /api/access`.
+- `GET /api/invoices`, `POST /api/invoices/:id/payments`,
+  `GET /api/payment-events`, `GET /api/payment-intents`.
+- `POST /api/billing/checkout` — crea cliente Stripe (con
+  `metadata[company_id]`) y Checkout Session usando `STRIPE_PRICE_ID`.
+- `POST /api/stripe/webhooks` — verifica la firma `Stripe-Signature` y procesa
+  `checkout.session.completed`, `customer.subscription.*`, `invoice.paid`,
+  `invoice.payment_succeeded`, `invoice.payment_failed` y
+  `payment_intent.succeeded` / `payment_intent.payment_failed` con
+  idempotencia por `event.id`.
 
-La propuesta sintética `PROP-001` solo puede aprobarse o rechazarse con
-`USR-ACME-ADMIN`. La aprobación no ejecuta ninguna acción ni modifica equipos.
+## Stripe y desarrollo local
 
-Las rutas JSON exigen dos cabeceras sintéticas:
+1. Crea producto y precio recurrente en Stripe Dashboard.
+2. Configura `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
+   `STRIPE_PRODUCT_ID`, `STRIPE_PRICE_ID`.
+3. Para webhooks usa ngrok/Stripe CLI:
+   `stripe listen --forward-to localhost:3000/api/stripe/webhooks`.
+4. Para pruebas sin red apunta `STRIPE_API_BASE` a stripe-mock o a un mock local.
 
-- `X-Sentinel-Company: ACME-001` o `GLOBAL-002`
-- `X-Sentinel-User: USR-ACME-ANALYST` o `USR-GLOBAL-VIEWER`
+## Pruebas
 
-La identidad debe pertenecer a la empresa indicada. Los usuarios son datos de demo,
-no representan autenticación real ni contraseñas.
-
-## Estado del analista IA local
-
-El resumen es determinista y se genera a partir de las evidencias sintéticas.
-No usa proveedores externos ni claves.
-
-Para demostrar el estado de no disponibilidad:
+Los tests de integración usan PostgreSQL real con un schema aislado por test:
 
 ```bash
-SENTINEL_ANALYST_MODE=unavailable cargo run -p backend
+export TEST_DATABASE_URL=postgresql://sentinel:sentinel@localhost:5432/sentinel_test
+cargo test --workspace
 ```
 
-El resultado mantiene hechos e hipótesis vacíos y explica que no se generaron
-conclusiones.
+Si `REDIS_URL` está definido, se prueba además el rate limiting compartido entre
+dos instancias. Si `STRIPE_MOCK_URL` está definido, se ejecuta el checkout real
+contra `stripe-mock`; sin esas variables los tests correspondientes se omiten.
 
-## Piloto independiente
+Si `TEST_DATABASE_URL` no existe se intenta `DATABASE_URL` y por defecto
+`postgresql://sentinel:sentinel@127.0.0.1:5432/sentinel_test`. Cubren auth,
+JWT/refresh, claves API, persistencia multi-tenant, propuestas, suscripciones,
+pagos idempotentes, webhooks Stripe firmados, checkout contra mock HTTP,
+métricas, páginas HTML, cookies `HttpOnly`, CSRF, origen, rate limiting con
+Redis y checkout contra `stripe-mock`.
 
-Consulta [la guía de incorporación](docs/PILOTO.md) y el
-[reporte de resultados y limitaciones](docs/REPORTE-PILOTO.md).
+Para ejecutar solo la prueba con `stripe-mock` en local:
 
-## Integración
+```bash
+./scripts/test-stripe-mock.sh
+```
 
-El inventario y la responsabilidad por datos se documentan en
-[docs/INVENTARIO-INTEGRACION.md](docs/INVENTARIO-INTEGRACION.md).
+El workflow `.github/workflows/ci.yml` ejecuta formato, Clippy, comprobación de
+JavaScript, tests contra PostgreSQL/Redis/`stripe-mock` y build release.
 
-## Catálogo
+## Docker
 
-El catálogo sintético local se documenta en [docs/CATALOGO.md](docs/CATALOGO.md)
-y se consulta mediante `GET /api/catalog`. No activa pagos ni suscripciones.
+```bash
+export JWT_SECRET=una_clave_aleatoria_de_al_menos_32_caracteres
+docker compose up --build
+```
 
-## Suscripciones
+`docker-compose.yml` levanta PostgreSQL 16, Redis 7 y la app en `:3000`. El
+contenedor aplica migraciones al iniciar. Redis comparte el rate limiting entre
+réplicas; si no se define `REDIS_URL` la app usa el limitador local.
 
-Los estados y operaciones sintéticas se documentan en
-[docs/SUSCRIPCIONES.md](docs/SUSCRIPCIONES.md). El acceso se deriva del estado
-comercial, pero los roles operativos siguen separados.
+## Despliegue y operación
 
-## Facturación sintética
+- `./scripts/deploy-prod.sh` valida variables, ejecuta migraciones y compila
+  release sin guardar secretos.
+- Migraciones reversibles en `backend/migrations/*.up.sql` y `*.down.sql`.
+- Logs estructurados vía `tracing` (`LOG_FORMAT=json` en producción).
+- Métricas Prometheus: `sentinel_http_requests_total`,
+  `sentinel_http_request_duration_seconds`, `sentinel_auth_events_total`,
+  `sentinel_decisions_total`, `sentinel_stripe_webhooks_total`,
+  `sentinel_db_up`.
 
-La facturación local y los reintentos idempotentes se documentan en
-[docs/FACTURACION.md](docs/FACTURACION.md). No utiliza proveedores ni cobra dinero.
+## Decisiones de producto
 
-## Portal del cliente
+- **Escala**: decenas de empresas y hasta 200 usuarios por empresa; PostgreSQL
+  con pool configurable y Redis para rate limiting compartido.
+- **Precios**: Equipo USD 99/mes (10 usuarios), Empresa USD 299/mes (50),
+  Corporativo USD 799/mes (200); anual = 10 meses; 30 días de prueba; sin cobro
+  automático por exceso (aviso y 30 días de gracia); sin cargos por incidente;
+  precio congelado 12 meses para los primeros 10 pilotos.
+- **Roles**: `lector`, `analista`, `aprobador` y `administrador`; aprobación de
+  propuestas separada de facturación/usuarios; gestión vía `GET /api/users` y
+  `PATCH /api/users/:id/role`.
+- **SIEM/EDR**: ingesta normalizada e idempotente mediante
+  `POST /api/integrations/events` con API key (`sl_...`); sin conectores
+  empaquetados ni ejecución de contención.
+- **Exportación**: decisiones en CSV (BOM UTF-8 y neutralización de fórmulas)
+  y Excel (`GET /api/decisions/export.xlsx`).
 
-El portal local muestra plan, plazas, facturas y acceso en
-[docs/PORTAL-CLIENTE.md](docs/PORTAL-CLIENTE.md). Puede abrirse mediante
-`/portal?company=ACME-001&user=USR-ACME-ANALYST`.
+Detalle completo en [docs/DECISIONES-PRODUCTO.md](docs/DECISIONES-PRODUCTO.md).
 
-## Prueba integral
+## Estado del producto
 
-La secuencia comercial y los fallos simulados se documentan en
-[docs/PRUEBA-INTEGRAL.md](docs/PRUEBA-INTEGRAL.md).
-
-## Lanzamiento
-
-La revisión final y los bloqueos pendientes se documentan en
-[docs/LANZAMIENTO.md](docs/LANZAMIENTO.md). El lanzamiento no está aprobado.
+La base técnica real (auth, PostgreSQL, Stripe, métricas, Docker) está
+implementada. El lanzamiento comercial sigue requiriendo decisión humana sobre
+precio, soporte, privacidad, retención y aprobación operativa; ver
+[docs/LANZAMIENTO.md](docs/LANZAMIENTO.md).

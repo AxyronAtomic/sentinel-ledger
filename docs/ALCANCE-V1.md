@@ -19,37 +19,52 @@ y decisión y distinguir hechos de hipótesis.
 - Listado y detalle de incidentes.
 - Consulta de evidencias asociadas.
 - Separación de datos por empresa.
-- Usuarios con roles de lector, analista y administrador.
+- Usuarios con roles de lector, analista, aprobador y administrador.
+- Gestión de roles por administradores de la empresa.
 - Revisiones pendientes y historial de decisiones.
-- Exportación y registro de decisiones.
+- Exportación y registro de decisiones en CSV y Excel.
+- Ingesta idempotente de alertas SIEM/EDR mediante API key y contrato JSON
+  normalizado.
 - Resúmenes de IA con hechos, hipótesis y datos faltantes.
 - Estado visible cuando el servicio de IA no responde.
-- Datos sintéticos y ejecución local.
+- Tres planes publicados: Equipo (USD 99/mes), Empresa (USD 299/mes) y
+  Corporativo (USD 799/mes), con 30 días de prueba y sin cobro automático por
+  exceso de usuarios.
+- Datos sintéticos y ejecución local, independiente de AXYRON Atomic Platform.
 
 ## Excluido
 
-- Conexión a SIEM, EDR, correo o infraestructura real.
+- Conectores empaquetados para cada SIEM/EDR; la integración inicial es por
+  API normalizada (`POST /api/integrations/events`).
+- Conexión directa a correo o infraestructura real sin pasar por la API.
 - Ejecución de acciones de contención.
 - Contención automática o remediación.
-- Integración comercial con AXYRON Atomic Platform.
-- Integraciones con proveedores de pago.
+- Integración comercial con AXYRON Atomic Platform en la primera versión.
+  Se evaluará para versiones futuras.
 - Garantía de detección, atribución o reducción de riesgo.
-- Uso de servicios de IA de pago o claves reales en la demo.
+- Envío de datos reales a proveedores de IA durante la medición.
 
 ## Soporte previsto
 
-El piloto incluirá soporte por correo, respuesta en horario laboral y revisión
-de incidencias reproducibles. Los tiempos, canales y mantenimiento están por
-validar con el piloto.
+El canal, horario y tiempos de respuesta se definirán antes de ofrecer un piloto.
+No se promete atención humana 24/7; el soporte fuera de horario se cotizaría
+aparte.
 
-## Hipótesis de precio del piloto
+## Precio y condiciones
 
-- $500 USD por empresa y mes.
-- Hasta 10 plazas operativas.
-- Servicios de IA incluidos únicamente si el costo se fija y autoriza.
-- Datos, periodos de prueba y condiciones de cancelación sujetos a revisión.
+Los precios y reglas comerciales ya están decididos y publicados en
+[DECISIONES-PRODUCTO.md](DECISIONES-PRODUCTO.md): Equipo USD 99/mes, Empresa
+USD 299/mes y Corporativo USD 799/mes; anual equivale a 10 meses; 30 días de
+prueba; sin cobro automático por exceso de usuarios (aviso y 30 días de gracia);
+precio congelado 12 meses para los primeros 10 pilotos.
 
-Este precio no constituye una oferta aprobada ni un cargo activo.
+La medición con FreeLLMAPI sigue como herramienta interna de costos, no como
+bloqueo para publicar planes. La ejecución externa permanece desactivada por
+defecto y solo usa casos sintéticos.
+
+La primera versión se desarrollará y lanzará sin depender de Atomic Platform.
+La integración se considera una posibilidad para versiones posteriores, no un
+bloqueo para el producto independiente.
 
 ## Criterio de aprobación
 

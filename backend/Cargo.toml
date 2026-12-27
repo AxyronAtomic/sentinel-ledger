@@ -8,8 +8,29 @@ axum = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-hyper = { workspace = true }
+tower-http = { workspace = true }
 frontend = { path = "../frontend" }
+
+# sqlx 0.7 no compila con Rust 1.100 por inferencia del tipo `!` en sqlx-postgres.
+# 0.8 mantiene la API utilizada y corrige la incompatibilidad.
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "macros", "migrate", "tls-rustls", "chrono", "uuid", "json"] }
+dotenvy = "0.15"
+jsonwebtoken = "9"
+bcrypt = "0.15"
+regex = "1.11"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+# Stripe no publica la versión 0.70 del crate `stripe` (solo existe 0.0.5).
+# Usamos el cliente HTTP oficial compatible con stripe-mock vía STRIPE_API_BASE.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+prometheus = "0.13"
+rust_xlsxwriter = "0.107"
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }
 
 [dev-dependencies]
 axum = { workspace = true }
