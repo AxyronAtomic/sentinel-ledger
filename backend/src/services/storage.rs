@@ -52,11 +52,12 @@ fn amz_dates() -> (String, String) {
     )
 }
 
-fn signed_request(
+fn signed_request_with_extra(
     config: &S3Config,
     method: &str,
     key: &str,
     body: &[u8],
+    extra: &[(String, String)],
 ) -> AppResult<(String, Vec<(String, String)>)> {
     let endpoint = reqwest::Url::parse(&config.endpoint)
         .map_err(|_| AppError::internal("S3_ENDPOINT inválido"))?;
@@ -78,16 +79,44 @@ fn signed_request(
     let url = format!("{}{}", config.endpoint.trim_end_matches('/'), canonical_uri);
     let (amz_date, date) = amz_dates();
     let payload_hash = sha256_hex(body);
-    let canonical_headers = format!(
-        "host:{host_with_port}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-    );
-    let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+    let mut all_headers = vec![
+        ("host".to_string(), host_with_port),
+        ("x-amz-content-sha256".to_string(), payload_hash.clone()),
+        ("x-amz-date".to_string(), amz_date.clone()),
+    ];
+    for (name, value) in extra {
+        all_headers.push((name.to_lowercase(), value.clone()));
+    }
+    all_headers.sort_by(|a, b| a.0.cmp(&b.0));
+    let canonical_headers: String = all_headers
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "{name}:{}
+",
+                value.trim()
+            )
+        })
+        .collect();
+    let signed_headers = all_headers
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(";");
     let canonical_request = format!(
-        "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+        "{method}
+{canonical_uri}
+
+{canonical_headers}
+{signed_headers}
+{payload_hash}"
     );
     let scope = format!("{date}/{}/s3/aws4_request", config.region);
     let string_to_sign = format!(
-        "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+        "AWS4-HMAC-SHA256
+{amz_date}
+{scope}
+{}",
         sha256_hex(canonical_request.as_bytes())
     );
     let k_date = hmac(
@@ -102,12 +131,22 @@ fn signed_request(
         "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
         config.access_key
     );
-    let headers = vec![
+    let mut headers = vec![
         ("x-amz-date".to_string(), amz_date),
         ("x-amz-content-sha256".to_string(), payload_hash),
         ("authorization".to_string(), authorization),
     ];
+    headers.extend(extra.iter().cloned());
     Ok((url, headers))
+}
+
+fn signed_request(
+    config: &S3Config,
+    method: &str,
+    key: &str,
+    body: &[u8],
+) -> AppResult<(String, Vec<(String, String)>)> {
+    signed_request_with_extra(config, method, key, body, &[])
 }
 
 pub async fn put_object(state: &AppState, key: &str, bytes: &[u8]) -> AppResult<()> {
@@ -138,6 +177,61 @@ pub async fn put_object(state: &AppState, key: &str, bytes: &[u8]) -> AppResult<
         tracing::error!(error = %err, "no se pudo escribir archivo");
         AppError::internal("no se pudo almacenar el archivo")
     })
+}
+
+pub async fn put_worm_object(
+    state: &AppState,
+    key: &str,
+    bytes: &[u8],
+    retain_until: &str,
+    mode: &str,
+) -> AppResult<Option<String>> {
+    if let Some(config) = state.config.s3.as_ref() {
+        let extra = vec![
+            ("x-amz-object-lock-mode".to_string(), mode.to_string()),
+            (
+                "x-amz-object-lock-retain-until-date".to_string(),
+                retain_until.to_string(),
+            ),
+        ];
+        let (url, headers) = signed_request_with_extra(config, "PUT", key, bytes, &extra)?;
+        let mut request = state.http.put(url).body(bytes.to_vec());
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.map_err(|err| {
+            tracing::error!(error = %err, "falló sellado WORM en S3");
+            AppError::service_unavailable("no se pudo sellar el manifiesto en S3")
+        })?;
+        if !response.status().is_success() {
+            tracing::error!(status = %response.status(), "S3 rechazó el sellado WORM");
+            return Err(AppError::service_unavailable(
+                "S3 rechazó el sellado WORM (verifica Object Lock en el bucket)",
+            ));
+        }
+        return Ok(Some(format!(
+            "s3://{}/{}",
+            config.bucket,
+            key.trim_start_matches('/')
+        )));
+    }
+    let path = std::path::Path::new(&state.config.storage_dir).join(key);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|err| {
+            tracing::error!(error = %err, "no se pudo crear directorio forense");
+            AppError::internal("no se pudo almacenar el sello forense")
+        })?;
+    }
+    tokio::fs::write(&path, bytes).await.map_err(|err| {
+        tracing::error!(error = %err, "no se pudo escribir sello forense");
+        AppError::internal("no se pudo almacenar el sello forense")
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).await;
+    }
+    Ok(None)
 }
 
 pub async fn get_object(state: &AppState, key: &str) -> AppResult<Vec<u8>> {

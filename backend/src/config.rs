@@ -73,6 +73,9 @@ pub struct Config {
     pub automatic_tax: bool,
     pub netflow_listen: Option<String>,
     pub netflow_default_company: Option<String>,
+    pub forensic_seal_key: Option<String>,
+    pub forensic_worm_retention_days: i64,
+    pub forensic_worm_mode: String,
 }
 
 impl Config {
@@ -263,6 +266,24 @@ impl Config {
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
+            forensic_seal_key: env::var("FORENSIC_SEAL_KEY")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            forensic_worm_retention_days: env::var("FORENSIC_WORM_RETENTION_DAYS")
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+                .map(|days| days.clamp(1, 3650))
+                .unwrap_or(30),
+            forensic_worm_mode: match env::var("FORENSIC_WORM_MODE")
+                .unwrap_or_else(|_| "GOVERNANCE".to_string())
+                .trim()
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "COMPLIANCE" => "COMPLIANCE".to_string(),
+                _ => "GOVERNANCE".to_string(),
+            },
         })
     }
 

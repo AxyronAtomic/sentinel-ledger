@@ -313,14 +313,14 @@ Variables nuevas documentadas en `.env.example` y `docker-compose.yml`.
 
 - **Agentes y activos**: inventario `/api/assets`, check-in `/api/agents/checkin`, comandos `/api/assets/:id/commands` y confirmación `/api/agents/commands/:id/ack`. Agente Linux en `scripts/sentinel-agent.sh` con instalador systemd `scripts/install-sentinel-agent.sh` y unidad `scripts/sentinel-agent.service` (modo simulación por defecto; `SENTINEL_AGENT_LIVE=1` para acciones reales).
 - **Monitorización**: sondas HTTP `/api/monitor-targets`, resumen `/api/monitoring/overview`, job `monitoring.run`.
-- **Detección**: reglas `/api/detection-rules`, importación Sigma `/api/detection-rules/import-sigma`, telemetría `/api/telemetry/events`, IoCs `/api/threat-intel/indicators`.
+- **Detección**: reglas `/api/detection-rules`, importación Sigma `/api/detection-rules/import-sigma` (condiciones booleanas y correlación multi-evento), telemetría `/api/telemetry/events`, IoCs `/api/threat-intel/indicators`.
 - **Respuesta**: aislamiento de activo, bloqueo de IP pública, cuarentena, comandos y acciones `/api/incidents/:id/containment`.
 - **Threat hunting**: `/api/hunts/run`, hipótesis guardadas `/api/hunts/saved`, programación `daily/weekly/monthly` y job `hunts.run`.
-- **Forense**: recolección `/api/incidents/:id/forensics`, sellado SHA-256 + HMAC, cadena de custodia `/api/forensics/:id/custody`, verificación `/api/forensics/:id/verify` y manifiesto firmado `/api/forensics/:id/manifest`.
+- **Forense**: recolección ampliada `/api/incidents/:id/forensics`, sellado SHA-256 + HMAC, cadena de custodia encadenada `/api/forensics/:id/custody` con verificación `/api/forensics/:id/custody/verify`, sellado WORM/HMAC `/api/forensics/:id/seal`, verificación de artefactos `/api/forensics/:id/verify` y manifiesto firmado `/api/forensics/:id/manifest`.
 - **Inteligencia**: feeds STIX/MISP/CSV `/api/threat-intel/feeds` con job `threat_intel.feeds`.
 - **Descubrimiento y métricas**: activos descubiertos `/api/discovery/assets` (promoción a activo), escaneo controlado de rangos privados `/api/discovery/scans`, poller SNMP v2c `/api/collectors/snmp`, colector NetFlow v5/v9 UDP (`NETFLOW_LISTEN`, bindings `/api/collectors/netflow/bindings`) y métricas `/api/metrics/samples`.
 - **Protección y hardening**: `/api/protection/overview`, `/api/hardening/overview`, remediación `/api/hardening/remediate`.
-- **UEBA**: anomalías `/api/ueba/anomalies`, creación de incidentes `/api/ueba/analyze`, job `ueba.analyze`.
-- **SOAR**: playbooks `/api/playbooks`, ejecuciones `/api/playbooks/runs` con aprobación humana para acciones destructivas.
+- **UEBA**: anomalías `/api/ueba/anomalies` con línea base por tenant, sensibilidad y supresiones (`/api/ueba/settings`, `/api/ueba/suppressions`), creación de incidentes `/api/ueba/analyze`, job `ueba.analyze`.
+- **SOAR**: playbooks `/api/playbooks` con editor visual, reintentos por paso, ejecuciones `/api/playbooks/runs` con aprobación humana para acciones destructivas y rollback de acciones reversibles (`/api/playbooks/runs/:id/rollback`).
 - **Interfaz**: panel SOC en `/portal` visible por roles (lectura para todos, escritura con `incidents.write`, aprobaciones con `proposals.approve`, colectores con `company.manage`) con activos, hardening/remediación, descubrimiento/escaneo, colectores SNMP/NetFlow, métricas, hunting programado, feeds, playbooks/aprobaciones, Sigma/UEBA y cadena de custodia forense.
 - Documentación y límites: [docs/SECOPS.md](docs/SECOPS.md).

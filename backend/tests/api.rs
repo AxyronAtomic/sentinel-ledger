@@ -53,6 +53,9 @@ fn config_with(database_url: String) -> Config {
         automatic_tax: false,
         netflow_listen: None,
         netflow_default_company: None,
+        forensic_seal_key: None,
+        forensic_worm_retention_days: 30,
+        forensic_worm_mode: "GOVERNANCE".to_string(),
     }
 }
 
@@ -7507,4 +7510,573 @@ async fn secops_collectors_discovery_scan_snmp_netflow_and_role_permissions_work
 
     // Limpieza defensiva por si el escaneo dejó filas de jobs en otros tests.
     let _ = sqlx::query("SELECT 1").execute(&pool).await;
+}
+
+#[tokio::test]
+async fn secops_autonomy_sigma_correlation_ueba_baseline_forensic_seal_and_soar_rollback_work() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state.clone());
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/assets",
+            Some(json!({
+                "name": "Host autonomía",
+                "hostname": "auto-01",
+                "ip": "203.0.113.80",
+                "os": "linux",
+                "criticality": "alta"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let asset = json_body(res).await;
+    let asset_id = asset["id"].as_str().unwrap().to_string();
+    let agent_token = asset["agent_token"].as_str().unwrap().to_string();
+
+    // Sigma compuesto: selection and not filter.
+    let sigma_composite = "title: Acceso sospechoso con exclusión\nlevel: high\nlogsource:\n  category: process_creation\ndetection:\n  selection:\n    CommandLine|contains: 'mimikatz'\n    User|contains: 'admin'\n  filter:\n    CommandLine|contains: 'benigno'\n  condition: selection and not filter\ntags:\n  - attack.t1003\n";
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/detection-rules/import-sigma",
+            Some(json!({"sigma_yaml": sigma_composite})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let imported = json_body(res).await;
+    assert_eq!(imported["imported"], 1);
+    assert_eq!(imported["rules"][0]["composite"], true);
+    assert_eq!(imported["rules"][0]["kind"], "detection");
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/telemetry/events",
+            Some(json!({
+                "asset_id": asset_id,
+                "event_type": "process_start",
+                "command_line": "mimikatz sekurlsa",
+                "user_name": "admin_root",
+                "severity": "alta"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!json_body(res).await["incident_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/telemetry/events",
+            Some(json!({
+                "asset_id": asset_id,
+                "event_type": "process_start",
+                "command_line": "mimikatz benigno",
+                "user_name": "admin_root",
+                "severity": "alta"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(json_body(res).await["incident_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Sigma correlación event_count agrupada por usuario.
+    let sigma_correlation = "title: Fallos de login\nid: login-fail\nlevel: medium\nlogsource:\n  category: process_creation\ndetection:\n  selection:\n    User: victim\n  condition: selection\n---\ntitle: Fuerza bruta login\nlevel: critical\ncorrelation:\n  type: event_count\n  rules:\n    - Fallos de login\n  group-by:\n    - User\n  timespan: 5m\n  condition:\n    gte: 3\n";
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/detection-rules/import-sigma",
+            Some(json!({"sigma_yaml": sigma_correlation})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let correlation_import = json_body(res).await;
+    assert_eq!(correlation_import["imported"], 2);
+    assert!(correlation_import["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|rule| rule["kind"] == "correlation" && rule["operator"] == "correlation"));
+
+    // Referencia desconocida debe fallar sin crear reglas parciales.
+    let bad_corr = "title: Correlación rota\ncorrelation:\n  type: event_count\n  rules:\n    - No existe\n  timespan: 5m\n  condition:\n    gte: 2\n";
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/detection-rules/import-sigma",
+            Some(json!({"sigma_yaml": bad_corr})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    for _ in 0..3 {
+        let res = app
+            .clone()
+            .oneshot(acme(
+                "POST",
+                "/api/telemetry/events",
+                Some(json!({
+                    "asset_id": asset_id,
+                    "event_type": "process_start",
+                    "process_name": "login",
+                    "user_name": "victim",
+                    "severity": "media"
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let correlation_incidents: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM incidents WHERE company_id = 'ACME-001' AND title = '[CORRELACIÓN] Fuerza bruta login'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(correlation_incidents, 1);
+
+    // UEBA: configuración por tenant y supresión de falsos positivos.
+    for _ in 0..6 {
+        let res = app
+            .clone()
+            .oneshot(acme(
+                "POST",
+                "/api/telemetry/events",
+                Some(json!({
+                    "asset_id": asset_id,
+                    "event_type": "process_start",
+                    "process_name": "normal",
+                    "user_name": "spike_user",
+                    "source_ip": "203.0.113.240",
+                    "severity": "media"
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/ueba/anomalies", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let ueba = json_body(res).await;
+    assert_eq!(ueba["settings"]["sensitivity"], 1.0);
+    assert_eq!(ueba["settings"]["min_baseline_days"], 7);
+    assert!(ueba["anomalies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["kind"] == "user_spike" && item["entity"] == "spike_user"));
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "PUT",
+            "/api/ueba/settings",
+            Some(json!({"sensitivity": 2.0, "min_baseline_days": 14})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let settings = json_body(res).await;
+    assert_eq!(settings["sensitivity"], 2.0);
+    assert_eq!(settings["min_baseline_days"], 14);
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "PUT",
+            "/api/ueba/settings",
+            Some(json!({"sensitivity": 10.0})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/ueba/suppressions",
+            Some(json!({
+                "kind": "user_spike",
+                "entity": "spike_user",
+                "reason": "falso positivo de prueba",
+                "expires_hours": 24
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let suppression = json_body(res).await;
+    let suppression_id = suppression["id"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/ueba/anomalies", None))
+        .await
+        .unwrap();
+    let suppressed = json_body(res).await;
+    assert!(suppressed["suppressed_count"].as_u64().unwrap() >= 1);
+    assert!(!suppressed["anomalies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["kind"] == "user_spike" && item["entity"] == "spike_user"));
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/ueba/suppressions", None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 1);
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "DELETE",
+            &format!("/api/ueba/suppressions/{suppression_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/ueba/anomalies", None))
+        .await
+        .unwrap();
+    assert!(json_body(res).await["anomalies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["kind"] == "user_spike" && item["entity"] == "spike_user"));
+
+    // Forense: cadena de custodia encadenada + sellado WORM/HMAC + detección de manipulación.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/incidents",
+            Some(json!({
+                "title": "Caso cadena encadenada",
+                "severity": "media",
+                "summary": "Prueba de cadena y sellado"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let incident_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            &format!("/api/incidents/{incident_id}/forensics"),
+            Some(json!({"asset_id": asset_id})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let collection = json_body(res).await;
+    let collection_id = collection["id"].as_str().unwrap().to_string();
+    let command_id = collection["command_id"].as_str().unwrap().to_string();
+    let agent_headers = vec![("authorization", format!("Bearer {agent_token}"))];
+    let res = send_with_headers(
+        &app,
+        "POST",
+        &format!("/api/agents/commands/{command_id}/ack"),
+        agent_headers,
+        Some(json!({
+            "status": "completed",
+            "result": {"artifacts": [
+                {"type": "process_list", "data": ["pid 1 init"]},
+                {"type": "auth_logs", "data": ["login ok"]}
+            ]}
+        })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            &format!("/api/forensics/{collection_id}/custody/verify"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let chain = json_body(res).await;
+    assert_eq!(chain["valid"], true);
+    assert_eq!(chain["chain_valid"], true);
+    assert!(chain["hashed_entries"].as_u64().unwrap() >= 2);
+    assert_eq!(chain["legacy_entries"], 0);
+    assert_eq!(chain["root_hash"].as_str().unwrap().len(), 64);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            &format!("/api/forensics/{collection_id}/manifest"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let manifest = json_body(res).await;
+    assert_eq!(manifest["custody_root"].as_str().unwrap().len(), 64);
+    assert!(manifest["custody"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|event| event["entry_hash"].as_str().is_some()));
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            &format!("/api/forensics/{collection_id}/seal"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let seal = json_body(res).await;
+    assert_eq!(seal["provider"], "local");
+    assert_eq!(seal["seal_hash"].as_str().unwrap().len(), 64);
+    assert!(seal["hmac"].as_str().unwrap().starts_with("hmac-sha256="));
+    assert!(seal["object_uri"]
+        .as_str()
+        .unwrap()
+        .starts_with("local:forensics/"));
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            &format!("/api/forensics/{collection_id}/seals"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 1);
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            &format!("/api/forensics/{collection_id}/custody/verify"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await["valid"], true);
+    let collection_isolation = app
+        .clone()
+        .oneshot(global_viewer(
+            "GET",
+            &format!("/api/forensics/{collection_id}/seals"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(collection_isolation.status(), StatusCode::NOT_FOUND);
+
+    sqlx::query(
+        "UPDATE forensic_custody_events
+         SET details = '{\"tampered\": true}'::jsonb
+         WHERE collection_id = $1 AND action = 'requested'",
+    )
+    .bind(&collection_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            &format!("/api/forensics/{collection_id}/custody/verify"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let broken = json_body(res).await;
+    assert_eq!(broken["valid"], false);
+    assert_eq!(broken["chain_valid"], false);
+    assert!(broken["broken_index"].as_u64().is_some());
+
+    // SOAR: reintentos y rollback de acciones ejecutadas.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/playbooks",
+            Some(json!({
+                "name": "Playbook reintentos",
+                "trigger_event": "any",
+                "conditions": {},
+                "steps": [
+                    {"action": "tag_incident", "args": {"tags": ["x"]}, "retries": 2}
+                ]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let retry_playbook_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            &format!("/api/playbooks/{retry_playbook_id}/run"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let retry_run = json_body(res).await;
+    assert_eq!(retry_run["status"], "failed");
+    assert_eq!(retry_run["results"][0]["attempts"], 3);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/playbooks",
+            Some(json!({
+                "name": "Playbook rollback",
+                "trigger_event": "any",
+                "conditions": {},
+                "steps": [
+                    {"action": "tag_incident", "args": {"tags": ["rollbacktag"]}},
+                    {"action": "isolate_asset", "args": {"asset_id": asset_id}}
+                ]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let rollback_playbook_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            &format!("/api/playbooks/{rollback_playbook_id}/run"),
+            Some(json!({"incident_id": incident_id})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let run = json_body(res).await;
+    let run_id = run["id"].as_str().unwrap().to_string();
+    assert_eq!(run["status"], "awaiting_approval");
+    let incident_tags: Vec<String> = sqlx::query_scalar("SELECT tags FROM incidents WHERE id = $1")
+        .bind(&incident_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(incident_tags.iter().any(|tag| tag == "rollbacktag"));
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/playbooks/runs/{run_id}/approve"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let approved = json_body(res).await;
+    assert_eq!(approved["status"], "completed");
+    assert_eq!(approved["results"][1]["result"]["isolated"], true);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", &format!("/api/assets/{asset_id}"), None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await["isolated"], true);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            &format!("/api/playbooks/runs/{run_id}/rollback"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/playbooks/runs/{run_id}/rollback"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let rolled = json_body(res).await;
+    assert_eq!(rolled["status"], "rolled_back");
+    let rollback_results = rolled["rollback_results"].as_array().unwrap();
+    assert!(rollback_results
+        .iter()
+        .any(|item| item["action"] == "tag_incident" && item["status"] == "completed"));
+    assert!(rollback_results.iter().any(|item| {
+        item["action"] == "isolate_asset"
+            && item["rollback_action"] == "restore_network"
+            && item["status"] == "completed"
+    }));
+    let res = app
+        .clone()
+        .oneshot(acme("GET", &format!("/api/assets/{asset_id}"), None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await["isolated"], false);
+    let restore_commands: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_commands WHERE asset_id = $1 AND command_type = 'restore_network'",
+    )
+    .bind(&asset_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(restore_commands >= 1);
+    let incident_tags: Vec<String> = sqlx::query_scalar("SELECT tags FROM incidents WHERE id = $1")
+        .bind(&incident_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!incident_tags.iter().any(|tag| tag == "rollbacktag"));
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/playbooks/runs/{run_id}/rollback"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }

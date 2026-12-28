@@ -236,6 +236,18 @@ pub fn app(state: AppState) -> Router {
                 .post(secops_advanced::append_forensic_custody),
         )
         .route(
+            "/api/forensics/:id/custody/verify",
+            get(secops_advanced::verify_forensic_custody),
+        )
+        .route(
+            "/api/forensics/:id/seal",
+            post(secops_advanced::seal_forensics),
+        )
+        .route(
+            "/api/forensics/:id/seals",
+            get(secops_advanced::list_forensic_seals),
+        )
+        .route(
             "/api/forensics/:id/verify",
             get(secops_advanced::verify_forensics),
         )
@@ -322,6 +334,19 @@ pub fn app(state: AppState) -> Router {
         .route("/api/ueba/anomalies", get(secops_advanced::ueba_anomalies))
         .route("/api/ueba/analyze", post(secops_advanced::analyze_ueba))
         .route(
+            "/api/ueba/settings",
+            get(secops_advanced::get_ueba_settings).put(secops_advanced::update_ueba_settings),
+        )
+        .route(
+            "/api/ueba/suppressions",
+            get(secops_advanced::list_ueba_suppressions)
+                .post(secops_advanced::create_ueba_suppression),
+        )
+        .route(
+            "/api/ueba/suppressions/:id",
+            axum::routing::delete(secops_advanced::delete_ueba_suppression),
+        )
+        .route(
             "/api/playbooks",
             get(secops_advanced::list_playbooks).post(secops_advanced::create_playbook),
         )
@@ -345,6 +370,10 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/playbooks/runs/:id/reject",
             post(secops_advanced::reject_playbook_run),
+        )
+        .route(
+            "/api/playbooks/runs/:id/rollback",
+            post(secops_advanced::rollback_playbook_run),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),

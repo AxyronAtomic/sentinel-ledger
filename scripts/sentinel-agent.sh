@@ -274,22 +274,35 @@ run_scan_vulnerabilities() {
 
 run_collect_forensics() {
   python3 - <<'PY'
-import json, subprocess, datetime
+import json, platform, socket, subprocess, datetime
 
 def run(cmd):
     try:
-        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15).stdout.splitlines()[:400]
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20).stdout.splitlines()[:400]
     except Exception:
         return []
 
+collected_at = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 artifacts = [
-    {"type": "process_list", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("ps auxww")},
-    {"type": "network_connections", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null")},
-    {"type": "logged_users", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("who; last -n 20")},
-    {"type": "open_files", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("lsof -nP 2>/dev/null | head -n 200")},
-    {"type": "tmp_entries", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("find /tmp -maxdepth 2 -type f -printf '%TY-%Tm-%TdT%TH:%TM %p\\n' 2>/dev/null | head -n 200")},
+    {"type": "host_metadata", "collected_at": collected_at, "data": [
+        f"hostname={socket.gethostname()}", f"platform={platform.platform()}", f"kernel={platform.release()}"
+    ]},
+    {"type": "process_list", "collected_at": collected_at, "data": run("ps auxww")},
+    {"type": "network_connections", "collected_at": collected_at, "data": run("ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null")},
+    {"type": "logged_users", "collected_at": collected_at, "data": run("who; last -n 20")},
+    {"type": "open_files", "collected_at": collected_at, "data": run("lsof -nP 2>/dev/null | head -n 200")},
+    {"type": "tmp_entries", "collected_at": collected_at, "data": run("find /tmp -maxdepth 2 -type f -printf '%TY-%Tm-%TdT%TH:%TM %p\\n' 2>/dev/null | head -n 200")},
+    {"type": "auth_logs", "collected_at": collected_at, "data": run("for f in /var/log/auth.log /var/log/secure /var/log/syslog; do [ -r \"$f\" ] && echo \"== $f ==\" && tail -n 200 \"$f\"; done")},
+    {"type": "cron_jobs", "collected_at": collected_at, "data": run("crontab -l 2>/dev/null; cat /etc/crontab 2>/dev/null; ls -la /etc/cron.* 2>/dev/null")},
+    {"type": "accounts_and_keys", "collected_at": collected_at, "data": run("cat /etc/passwd 2>/dev/null; echo '--- sudoers ---'; grep -Rhv '^#' /etc/sudoers /etc/sudoers.d 2>/dev/null | head -n 100; echo '--- authorized_keys ---'; find /root /home -maxdepth 3 -name authorized_keys -type f -exec sh -c 'echo \"== $1 ==\"; cat \"$1\"' _ {} \\; 2>/dev/null | head -n 200")},
+    {"type": "mounts", "collected_at": collected_at, "data": run("cat /proc/mounts 2>/dev/null | head -n 100")},
+    {"type": "kernel_modules", "collected_at": collected_at, "data": run("lsmod 2>/dev/null | head -n 200")},
+    {"type": "pid1_environment", "collected_at": collected_at, "data": run("tr '\\0' '\\n' < /proc/1/environ 2>/dev/null | head -n 100")},
 ]
-print(json.dumps({"artifacts": artifacts}))
+print(json.dumps({
+    "metadata": {"hostname": socket.gethostname(), "collected_at": collected_at, "artifact_count": len(artifacts)},
+    "artifacts": artifacts,
+}))
 PY
 }
 
@@ -315,14 +328,14 @@ run_kill_process() {
 
 merge_state_into_result() {
   local state_json="$1"
-  python3 -c '
+  printf '%s\n%s\n' "${2:-{\}}" "$state_json" | python3 -c '
 import json, sys
-state = json.loads(sys.argv[1])
-result = json.loads(sys.argv[2])
+result = json.loads(sys.stdin.readline())
+state = json.loads(sys.stdin.readline())
 result["controls"] = state.get("controls", [])
 result["hardening"] = state.get("hardening", [])
 print(json.dumps(result))
-' "$state_json" "${2:-{}}"
+'
 }
 
 execute_and_ack() {
@@ -344,7 +357,7 @@ execute_and_ack() {
     run_hardening)
       local state_json
       state_json=$(collect_state)
-      output=$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(json.dumps({"controls":s["controls"],"hardening":s["hardening"]}))' "$state_json")
+      output=$(printf '%s' "$state_json" | python3 -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps({"controls":s["controls"],"hardening":s["hardening"]}))')
       ;;
     *)
       output='{"error":"comando no soportado por el agente"}'
@@ -357,34 +370,34 @@ execute_and_ack() {
       if [ "$status" = "completed" ]; then
         local state_json
         state_json=$(collect_state)
-        output=$(python3 -c '
+        output=$(printf '%s\n%s\n' "$output" "$state_json" | python3 -c '
 import json, sys
-result = json.loads(sys.argv[1])
-state = json.loads(sys.argv[2])
+result = json.loads(sys.stdin.readline())
+state = json.loads(sys.stdin.readline())
 result["controls"] = state.get("controls", [])
 result["hardening"] = state.get("hardening", [])
 print(json.dumps(result))
-' "$output" "$state_json")
+')
       fi
       ;;
   esac
   if ! printf '%s' "$output" | python3 -c 'import json,sys; json.load(sys.stdin)' >/dev/null 2>&1; then
-    output=$(python3 -c 'import json,sys; print(json.dumps({"output": sys.argv[1], "controls": [], "hardening": []}))' "$output")
+    output=$(printf '%s' "$output" | python3 -c 'import json,sys; print(json.dumps({"output": sys.stdin.read(), "controls": [], "hardening": []}))')
   fi
-  result_payload=$(python3 -c 'import json,sys; print(json.dumps({"status": sys.argv[1], "result": json.loads(sys.argv[2])}))' "$status" "$output")
+  result_payload=$(printf '%s' "$output" | python3 -c 'import json,sys; print(json.dumps({"status": sys.argv[1], "result": json.loads(sys.stdin.read())}))' "$status")
   log "comando $command_type ($command_id) -> $status"
-  curl -fsS -X POST "$SENTINEL_URL/api/agents/commands/$command_id/ack" \
+  printf '%s' "$result_payload" | curl -fsS -X POST "$SENTINEL_URL/api/agents/commands/$command_id/ack" \
     -H "Authorization: Bearer $AGENT_TOKEN" \
     -H "Content-Type: application/json" \
-    --data "$result_payload" >/dev/null
+    --data-binary @- >/dev/null
 }
 
 checkin_once() {
   local state_json payload response
   state_json=$(collect_state)
-  payload=$(python3 -c '
+  payload=$(printf '%s' "$state_json" | python3 -c '
 import json, sys
-state = json.loads(sys.argv[1])
+state = json.load(sys.stdin)
 payload = {
   "ip": state.get("ip", ""),
   "os": state.get("os", ""),
@@ -393,7 +406,7 @@ payload = {
   "hardening": state.get("hardening", []),
 }
 print(json.dumps(payload))
-' "$state_json")
+')
   response=$(curl -fsS -X POST "$SENTINEL_URL/api/agents/checkin" \
     -H "Authorization: Bearer $AGENT_TOKEN" \
     -H "Content-Type: application/json" \

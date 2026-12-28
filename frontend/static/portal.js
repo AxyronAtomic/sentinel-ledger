@@ -1198,10 +1198,11 @@ function setupSocActions() {
         const conditions = severity ? { severity: severity } : {};
         let steps;
         try {
-          steps = JSON.parse(document.getElementById('soc-playbook-steps').value);
+          steps = collectPlaybookSteps();
         } catch (_error) {
-          throw new Error('Los pasos deben ser JSON válido.');
+          throw new Error(_error.message || 'Los pasos deben ser JSON válido.');
         }
+        document.getElementById('soc-playbook-steps').value = JSON.stringify(steps);
         const res = await auth.authFetch('/api/playbooks', {
           method: 'POST',
           body: JSON.stringify({
@@ -1347,20 +1348,267 @@ function setupSocActions() {
       }
     };
   }
+
+  const uebaSettingsForm = document.getElementById('soc-ueba-settings-form');
+  if (uebaSettingsForm) {
+    uebaSettingsForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const res = await auth.authFetch('/api/ueba/settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            sensitivity: Number(document.getElementById('soc-ueba-sensitivity').value),
+            min_baseline_days: Number(document.getElementById('soc-ueba-baseline-days').value)
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo guardar la configuración UEBA.'));
+        const data = await res.json();
+        socMessage('soc-ueba-settings-message', 'Configuración guardada: sensibilidad ' +
+          data.sensitivity + ', línea base ' + data.min_baseline_days + ' días.', 'success');
+        await loadSocUeba();
+      } catch (error) {
+        socMessage('soc-ueba-settings-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+  initPlaybookBuilder();
+}
+
+const PLAYBOOK_ACTIONS = ['webhook', 'notify', 'tag_incident', 'block_ip', 'isolate_asset',
+  'restore_network', 'command', 'kill_process'];
+const PLAYBOOK_COMMAND_TYPES = ['isolate_network', 'restore_network', 'enable_firewall',
+  'update_antivirus', 'scan_vulnerabilities', 'collect_forensics', 'kill_process', 'run_hardening'];
+
+function playbookArgFields(action) {
+  if (action === 'tag_incident') return [{ name: 'tags', label: 'Etiquetas (separadas por coma)', type: 'text' }];
+  if (action === 'block_ip') return [{ name: 'ip', label: 'IP pública', type: 'text' }];
+  if (action === 'isolate_asset' || action === 'restore_network') {
+    return [{ name: 'asset_id', label: 'ID de activo', type: 'text' }];
+  }
+  if (action === 'command') {
+    return [
+      { name: 'asset_id', label: 'ID de activo', type: 'text' },
+      { name: 'command_type', label: 'Comando', type: 'select', options: PLAYBOOK_COMMAND_TYPES }
+    ];
+  }
+  if (action === 'kill_process') {
+    return [
+      { name: 'asset_id', label: 'ID de activo', type: 'text' },
+      { name: 'pid', label: 'PID (opcional)', type: 'text' },
+      { name: 'name', label: 'Nombre de proceso (opcional)', type: 'text' }
+    ];
+  }
+  if (action === 'webhook' || action === 'notify') {
+    return [{ name: 'event_type', label: 'Tipo de evento (opcional)', type: 'text' }];
+  }
+  return [];
+}
+
+function renderPlaybookArgs(row, action, existing) {
+  const container = row.querySelector('.playbook-step-args');
+  if (!container) return;
+  container.innerHTML = '';
+  playbookArgFields(action).forEach(function (field) {
+    const label = document.createElement('label');
+    label.textContent = field.label;
+    let input;
+    const current = existing && existing[field.name] !== undefined ? existing[field.name] : '';
+    if (field.type === 'select') {
+      input = document.createElement('select');
+      field.options.forEach(function (option) {
+        const item = document.createElement('option');
+        item.value = option;
+        item.textContent = option;
+        input.appendChild(item);
+      });
+      input.value = current || field.options[0];
+    } else {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.value = Array.isArray(current) ? current.join(', ') : String(current);
+    }
+    input.setAttribute('data-step-arg', field.name);
+    label.appendChild(input);
+    container.appendChild(label);
+  });
+}
+
+function addPlaybookStepRow(action, args, retries) {
+  const builder = document.getElementById('soc-playbook-builder');
+  if (!builder) return;
+  const row = document.createElement('div');
+  row.className = 'card';
+  row.setAttribute('data-playbook-step', '');
+  const header = document.createElement('div');
+  header.className = 'actions';
+  const select = document.createElement('select');
+  select.setAttribute('data-step-action', '');
+  PLAYBOOK_ACTIONS.forEach(function (option) {
+    const item = document.createElement('option');
+    item.value = option;
+    item.textContent = option;
+    select.appendChild(item);
+  });
+  select.value = action || 'tag_incident';
+  const retriesLabel = document.createElement('label');
+  retriesLabel.textContent = 'Reintentos (0-5) ';
+  const retriesInput = document.createElement('input');
+  retriesInput.type = 'number';
+  retriesInput.min = '0';
+  retriesInput.max = '5';
+  retriesInput.value = String(retries || 0);
+  retriesInput.setAttribute('data-step-retries', '');
+  retriesInput.style.width = '70px';
+  retriesLabel.appendChild(retriesInput);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'secondary';
+  remove.textContent = 'Quitar';
+  remove.onclick = function () { row.remove(); };
+  header.appendChild(select);
+  header.appendChild(retriesLabel);
+  header.appendChild(remove);
+  const argsDiv = document.createElement('div');
+  argsDiv.className = 'form-spaced playbook-step-args';
+  row.appendChild(header);
+  row.appendChild(argsDiv);
+  builder.appendChild(row);
+  renderPlaybookArgs(row, select.value, args || {});
+  select.onchange = function () { renderPlaybookArgs(row, select.value, {}); };
+}
+
+function initPlaybookBuilder() {
+  const builder = document.getElementById('soc-playbook-builder');
+  if (!builder || builder.getAttribute('data-ready') === '1') return;
+  builder.setAttribute('data-ready', '1');
+  builder.innerHTML = '';
+  addPlaybookStepRow('tag_incident', { tags: ['revisar'] }, 0);
+  const addButton = document.getElementById('soc-playbook-add-step');
+  if (addButton) {
+    addButton.onclick = function () { addPlaybookStepRow('tag_incident', {}, 0); };
+  }
+  const raw = document.getElementById('soc-playbook-steps');
+  if (raw) {
+    raw.addEventListener('input', function () { builder.innerHTML = ''; });
+  }
+}
+
+function collectPlaybookSteps() {
+  const rows = document.querySelectorAll('#soc-playbook-builder [data-playbook-step]');
+  if (!rows.length) {
+    let parsed;
+    try {
+      parsed = JSON.parse(document.getElementById('soc-playbook-steps').value);
+    } catch (_error) {
+      throw new Error('Los pasos JSON no son válidos.');
+    }
+    if (!Array.isArray(parsed)) throw new Error('Los pasos deben ser un array JSON.');
+    return parsed;
+  }
+  return Array.prototype.map.call(rows, function (row) {
+    const action = row.querySelector('[data-step-action]').value;
+    const args = {};
+    row.querySelectorAll('[data-step-arg]').forEach(function (input) {
+      const name = input.getAttribute('data-step-arg');
+      const value = input.value.trim();
+      if (name === 'tags') {
+        const tags = value.split(',').map(function (tag) { return tag.trim(); }).filter(Boolean);
+        if (tags.length) args.tags = tags;
+      } else if (value) {
+        args[name] = value;
+      }
+    });
+    const step = { action: action, args: args };
+    const retries = Number(row.querySelector('[data-step-retries]').value || 0);
+    if (retries > 0) step.retries = Math.min(5, Math.max(0, Math.floor(retries)));
+    return step;
+  });
 }
 
 function renderUeba(data) {
   const container = document.getElementById('soc-ueba-list');
   if (!container) return;
-  const anomalies = data.anomalies || [];
+  if (data && data.settings) {
+    const sensitivity = document.getElementById('soc-ueba-sensitivity');
+    const days = document.getElementById('soc-ueba-baseline-days');
+    if (sensitivity) sensitivity.value = data.settings.sensitivity;
+    if (days) days.value = data.settings.min_baseline_days;
+  }
+  const anomalies = (data && data.anomalies) || [];
   container.innerHTML = anomalies.length
-    ? '<table><thead><tr><th>Tipo</th><th>Entidad</th><th>Severidad</th><th>Detalle</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th>Tipo</th><th>Entidad</th><th>Severidad</th><th>Detalle</th><th>Acción</th></tr></thead><tbody>' +
       anomalies.map(function (item) {
+        const action = canSocWrite()
+          ? '<button type="button" class="secondary" data-suppress-kind="' + auth.escapeHtml(item.kind) +
+            '" data-suppress-entity="' + auth.escapeHtml(item.entity || '') + '">Silenciar 7 días</button>'
+          : '';
         return '<tr><td>' + auth.escapeHtml(item.kind) + '</td><td>' + auth.escapeHtml(item.entity || '') +
           '</td><td>' + auth.escapeHtml(item.severity || '') + '</td><td>' +
-          auth.escapeHtml(item.detail || '') + '</td></tr>';
-      }).join('') + '</tbody></table>'
+          auth.escapeHtml(item.detail || '') + '</td><td>' + action + '</td></tr>';
+      }).join('') + '</tbody></table>' +
+      (data && data.suppressed_count ? '<p class="small">Anomalías suprimidas: ' + data.suppressed_count + '.</p>' : '')
     : '<p class="empty">Sin anomalías de comportamiento.</p>';
+  container.querySelectorAll('[data-suppress-kind]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/ueba/suppressions', {
+          method: 'POST',
+          body: JSON.stringify({
+            kind: button.getAttribute('data-suppress-kind'),
+            entity: button.getAttribute('data-suppress-entity'),
+            reason: 'Marcado como falso positivo desde el portal',
+            expires_hours: 168
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear la supresión UEBA.'));
+        socMessage('soc-ueba-message', 'Anomalía silenciada durante 7 días.', 'success');
+        await loadSocUeba();
+      } catch (error) {
+        socMessage('soc-ueba-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+}
+
+async function loadSocUeba() {
+  try {
+    const res = await auth.authFetch('/api/ueba/anomalies');
+    if (res.ok) renderUeba(await res.json());
+  } catch (_error) {}
+  await loadSocUebaSuppressions();
+}
+
+async function loadSocUebaSuppressions() {
+  const container = document.getElementById('soc-ueba-suppressions');
+  if (!container) return;
+  const res = await auth.authFetch('/api/ueba/suppressions');
+  if (!res.ok) return;
+  const items = await res.json();
+  container.innerHTML = items.length
+    ? '<table><thead><tr><th>Tipo</th><th>Entidad</th><th>Motivo</th><th>Vence</th><th>Acción</th></tr></thead><tbody>' +
+      items.map(function (item) {
+        const action = canSocWrite()
+          ? '<button type="button" class="secondary" data-delete-suppression="' + auth.escapeHtml(item.id) + '">Eliminar</button>'
+          : 'solo lectura';
+        return '<tr><td>' + auth.escapeHtml(item.kind) + '</td><td>' + auth.escapeHtml(item.entity) +
+          '</td><td>' + auth.escapeHtml(item.reason || '') + '</td><td>' +
+          auth.escapeHtml(item.expires_at ? auth.formatDate(item.expires_at) : 'permanente') +
+          '</td><td>' + action + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin supresiones activas.</p>';
+  container.querySelectorAll('[data-delete-suppression]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/ueba/suppressions/' +
+          encodeURIComponent(button.getAttribute('data-delete-suppression')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar la supresión.'));
+        socMessage('soc-ueba-message', 'Supresión eliminada.', 'success');
+        await loadSocUeba();
+      } catch (error) {
+        socMessage('soc-ueba-message', error.message || 'Error', 'error');
+      }
+    };
+  });
 }
 
 async function loadSocHardening() {
@@ -1616,14 +1864,29 @@ async function loadSocPlaybookRuns() {
     ? '<table><thead><tr><th>Ejecución</th><th>Incidente</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
       runs.map(function (run) {
         const steps = (run.results || []).map(function (step) {
-          return step.action + ': ' + step.status;
+          const attempts = step.attempts ? ' (' + step.attempts + ' intento' + (step.attempts > 1 ? 's' : '') + ')' : '';
+          return step.action + ': ' + step.status + attempts;
         }).join(', ');
-        const actions = run.status === 'awaiting_approval'
-          ? (canSocApprove()
+        let actions = '';
+        if (run.status === 'awaiting_approval') {
+          actions = canSocApprove()
             ? '<button type="button" data-approve-run="' + auth.escapeHtml(run.id) + '">Aprobar</button> ' +
               '<button type="button" class="secondary" data-reject-run="' + auth.escapeHtml(run.id) + '">Rechazar</button>'
-            : 'pendiente de aprobación')
-          : '';
+            : 'pendiente de aprobación';
+        }
+        const rollbackSummary = (run.rollback_results || []).map(function (item) {
+          return (item.rollback_action || item.action) + ': ' + item.status;
+        }).join(', ');
+        if (rollbackSummary) {
+          actions += (actions ? ' ' : '') + '<span class="small">Rollback: ' + auth.escapeHtml(rollbackSummary) + '</span>';
+        }
+        if (canSocApprove() && ['completed', 'failed', 'rejected'].indexOf(run.status) >= 0) {
+          actions += (actions ? ' ' : '') +
+            '<button type="button" class="secondary" data-rollback-run="' + auth.escapeHtml(run.id) + '">Revertir acciones</button>';
+        }
+        if (run.status === 'rolled_back' && !rollbackSummary) {
+          actions = 'revertida';
+        }
         return '<tr><td>' + auth.escapeHtml(run.id) + '</td><td>' + auth.escapeHtml(run.incident_id || '') +
           '</td><td>' + auth.escapeHtml(run.status) + '</td><td>' + auth.escapeHtml(steps) + '</td><td>' + actions + '</td></tr>';
       }).join('') + '</tbody></table>'
@@ -1645,6 +1908,26 @@ async function loadSocPlaybookRuns() {
   list.querySelectorAll('[data-reject-run]').forEach(function (button) {
     button.onclick = function () { act(button.getAttribute('data-reject-run'), 'reject'); };
   });
+  list.querySelectorAll('[data-rollback-run]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/playbooks/runs/' +
+          encodeURIComponent(button.getAttribute('data-rollback-run')) + '/rollback', {
+          method: 'POST', body: '{}'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo revertir la ejecución.'));
+        const data = await res.json();
+        const applied = (data.rollback_results || []).filter(function (item) { return item.status === 'completed'; }).length;
+        const skipped = (data.rollback_results || []).filter(function (item) { return item.status === 'skipped'; }).length;
+        const failed = (data.rollback_results || []).filter(function (item) { return item.status === 'failed'; }).length;
+        socMessage('soc-playbook-message', 'Rollback aplicado: ' + applied + ' reversibles, ' +
+          skipped + ' omitidos, ' + failed + ' fallidos.', failed ? 'error' : 'success');
+        await loadSocPlaybookRuns();
+      } catch (error) {
+        socMessage('soc-playbook-message', error.message || 'Error', 'error');
+      }
+    };
+  });
 }
 
 async function loadSocForensics() {
@@ -1660,7 +1943,9 @@ async function loadSocForensics() {
         const actions = item.status === 'completed'
           ? (canSocWrite()
             ? '<button type="button" class="secondary" data-verify-forensic="' + auth.escapeHtml(item.id) + '">Verificar integridad</button> ' +
+              '<button type="button" class="secondary" data-chain-forensic="' + auth.escapeHtml(item.id) + '">Verificar cadena</button> ' +
               '<button type="button" class="secondary" data-custody-forensic="' + auth.escapeHtml(item.id) + '">Registrar acceso</button> ' +
+              '<button type="button" class="secondary" data-seal-forensic="' + auth.escapeHtml(item.id) + '">Sellar</button> ' +
               '<button type="button" class="secondary" data-manifest-forensic="' + auth.escapeHtml(item.id) + '">Exportar manifiesto</button>'
             : 'solo lectura')
           : '';
@@ -1693,6 +1978,39 @@ async function loadSocForensics() {
         });
         if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo registrar el acceso.'));
         socMessage('soc-forensics-message', 'Evento de cadena de custodia registrado.', 'success');
+      } catch (error) {
+        socMessage('soc-forensics-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  list.querySelectorAll('[data-chain-forensic]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const id = button.getAttribute('data-chain-forensic');
+        const res = await auth.authFetch('/api/forensics/' + encodeURIComponent(id) + '/custody/verify');
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo verificar la cadena de custodia.'));
+        const data = await res.json();
+        socMessage('soc-forensics-message', data.valid
+          ? 'Cadena de custodia válida: ' + data.entries + ' entradas (raíz ' +
+            (data.root_hash ? data.root_hash.slice(0, 16) + '…' : 'sin hash') + ').'
+          : 'ALERTA: cadena de custodia rota en la entrada ' + data.broken_index + '.',
+          data.valid ? 'success' : 'error');
+      } catch (error) {
+        socMessage('soc-forensics-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  list.querySelectorAll('[data-seal-forensic]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const id = button.getAttribute('data-seal-forensic');
+        const res = await auth.authFetch('/api/forensics/' + encodeURIComponent(id) + '/seal', {
+          method: 'POST', body: '{}'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo sellar el manifiesto forense.'));
+        const data = await res.json();
+        socMessage('soc-forensics-message', 'Manifiesto sellado (' + data.provider + '): ' +
+          data.seal_hash.slice(0, 16) + '… → ' + data.object_uri, 'success');
       } catch (error) {
         socMessage('soc-forensics-message', error.message || 'Error', 'error');
       }
@@ -1897,11 +2215,6 @@ async function loadSocPanel() {
     loadSocPlaybooks(),
     loadSocForensics(),
     loadSocCollectors(),
-    (async function () {
-      try {
-        const res = await auth.authFetch('/api/ueba/anomalies');
-        if (res.ok) renderUeba(await res.json());
-      } catch (_error) {}
-    })()
+    loadSocUeba()
   ]);
 }

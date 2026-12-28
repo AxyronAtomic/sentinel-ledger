@@ -552,12 +552,24 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
         <option value="baja">baja</option>
       </select>
     </label>
-    <label>Pasos (JSON)
-      <textarea id="soc-playbook-steps" rows="4">[{"action":"tag_incident","args":{"tags":["revisar"]}}]</textarea>
-    </label>
+    <div>
+      <strong>Pasos del playbook</strong>
+      <div id="soc-playbook-builder"></div>
+      <div class="actions">
+        <button type="button" id="soc-playbook-add-step" class="secondary">Añadir paso</button>
+      </div>
+      <p class="small">Editor visual: cada paso permite elegir acción, argumentos y reintentos (0-5). Las acciones destructivas requieren aprobación humana; las ejecuciones se pueden revertir desde la lista de ejecuciones.</p>
+    </div>
+    <details>
+      <summary>JSON avanzado de pasos</summary>
+      <label>Pasos (JSON)
+        <textarea id="soc-playbook-steps" rows="4">[{"action":"tag_incident","args":{"tags":["revisar"]}}]</textarea>
+      </label>
+      <p class="small">Si editas el JSON avanzado se vacía el editor visual y se usará este JSON al crear el playbook.</p>
+    </details>
     <button type="submit">Crear playbook</button>
   </form>
-  <p class="small">Acciones: <code>webhook</code>, <code>notify</code>, <code>tag_incident</code> (args.tags), <code>block_ip</code> (args.ip pública), <code>isolate_asset</code>/<code>restore_network</code>/<code>command</code> (args.asset_id, args.command_type). Las acciones destructivas requieren aprobación humana.</p>
+  <p class="small">Acciones: <code>webhook</code>, <code>notify</code>, <code>tag_incident</code> (args.tags), <code>block_ip</code> (args.ip pública), <code>isolate_asset</code>/<code>restore_network</code>/<code>command</code> (args.asset_id, args.command_type), <code>kill_process</code> (args.asset_id, args.pid/name). Opcional: <code>retries</code> (0-5) por paso.</p>
   <p id="soc-playbook-message" class="small" role="status"></p>
   <div id="soc-playbooks-list">Cargando...</div>
   <h4>Ejecuciones y aprobaciones pendientes</h4>
@@ -577,11 +589,23 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
     <button type="button" id="soc-ueba-incidents" class="secondary" data-soc-perm="incidents.write">Crear incidentes UEBA</button>
   </div>
   <p id="soc-ueba-message" class="small" role="status"></p>
+  <form id="soc-ueba-settings-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>Sensibilidad UEBA (0.5 - 5.0; mayor = más sensible)
+      <input type="number" id="soc-ueba-sensitivity" min="0.5" max="5" step="0.1" value="1" />
+    </label>
+    <label>Días de línea base por tenant (1 - 30)
+      <input type="number" id="soc-ueba-baseline-days" min="1" max="30" value="7" />
+    </label>
+    <button type="submit">Guardar configuración UEBA</button>
+  </form>
+  <p id="soc-ueba-settings-message" class="small" role="status"></p>
   <div id="soc-ueba-list">Cargando...</div>
+  <h4>Supresiones UEBA (falsos positivos)</h4>
+  <div id="soc-ueba-suppressions">Cargando...</div>
 </div>
 <div class="card">
   <h3>Forense y cadena de custodia</h3>
-  <p class="small">La recolección se solicita desde el detalle de un incidente. Aquí se verifica la integridad SHA-256 y firma HMAC, y se exporta el manifiesto firmado.</p>
+  <p class="small">La recolección se solicita desde el detalle de un incidente. Aquí se verifica la integridad SHA-256 y firma HMAC, la cadena de custodia encadenada, se sella el manifiesto (WORM en S3 si está configurado) y se exporta.</p>
   <p id="soc-forensics-message" class="small" role="status"></p>
   <div id="soc-forensics-list">Cargando...</div>
 </div>

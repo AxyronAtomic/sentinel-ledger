@@ -29,7 +29,9 @@
 
 ## 2. Detección
 - Reglas propias (`GET/POST/DELETE /api/detection-rules`) con `event_type`, campo (columnas de telemetría o `raw.*`), operador (`contains`, `equals`, `prefix`, `suffix`, `regex`, `gt`, `lt`), severidad y técnica MITRE.
-- Importación Sigma: `POST /api/detection-rules/import-sigma` acepta YAML (`text/yaml`/`text/plain`) o JSON `{"sigma_yaml": "..."}`. Mapea campos/operadores/logsource y técnicas ATT&CK, y expande selecciones/listas en reglas de detección.
+- Importación Sigma: `POST /api/detection-rules/import-sigma` acepta YAML (`text/yaml`/`text/plain`) o JSON `{"sigma_yaml": "..."}`. Mapea campos/operadores/logsource y técnicas ATT&CK.
+  - **Condiciones booleanas**: `and`, `or`, `not`, paréntesis, `1 of seleccion*`, `all of them`, `any of them` y cuantificadores numéricos. Cada documento crea una regla compuesta (`sigma` JSON en `detection_rules`) que se evalúa por evento; se soportan `contains`, `startswith`, `endswith`, `re`, `gt`, `lt`, `equals` y modificador `all` para valores múltiples.
+  - **Correlación multi-evento**: secciones `correlation` con tipos `event_count`, `value_count`, `temporal` y `temporal_ordered`, `rules` (títulos o `id` de reglas del mismo YAML), `group-by`, `timespan` (`30s`–`7d`), `value_field` y `condition` (`gte`, `gt`, `lte`, `lt`, `eq`). Al cumplirse el umbral se crea un incidente `[CORRELACIÓN]` con evidencia de la correlación. Las referencias desconocidas se rechazan sin insertar reglas parciales.
 - Telemetría directa `POST /api/telemetry/events` o vía agente.
 - Al coincidir una regla se crea incidente `[DETECCIÓN]`, veredicto `ataque_confirmado`, evidencia y contención según política.
 
@@ -46,11 +48,13 @@
 
 ## 5. Análisis forense y cadena de custodia
 - `POST /api/incidents/:id/forensics` solicita recolección al agente (comando `collect_forensics`).
+- El agente oficial recopila artefactos volátiles del host: metadatos, procesos, conexiones de red, usuarios conectados, archivos abiertos, `/tmp`, logs de autenticación recientes, cron, cuentas/sudoers/authorized_keys, montajes, módulos del kernel y entorno de PID 1 (sin volcado completo de memoria ni imagen de disco).
 - Al confirmar el comando, los artefactos se guardan y sellan con SHA-256 (`artifacts_hash`) y firma HMAC-SHA256 (`signature`, `hmac-sha256=...`).
 - Consulta: `GET /api/incidents/:id/forensics`, `GET /api/forensics`, `GET /api/forensics/:id`.
-- Cadena de custodia: `GET/POST /api/forensics/:id/custody` (`accessed`, `exported`, `verified`, `transferred`, `note`).
-- Verificación de integridad: `GET /api/forensics/:id/verify` recalcula hash y firma, detecta manipulación y registra evento `verified`.
-- Manifiesto exportable firmado: `GET /api/forensics/:id/manifest`.
+- Cadena de custodia encadenada: `GET/POST /api/forensics/:id/custody` (`requested`, `collected`, `verified`, `accessed`, `exported`, `transferred`, `note`, `sealed`). Cada evento guarda `prev_hash` y `entry_hash` (SHA-256 encadenado sobre campos canónicos y `seq`).
+- Verificación de integridad: `GET /api/forensics/:id/verify` recalcula hash y firma de artefactos; `GET /api/forensics/:id/custody/verify` valida la cadena completa y devuelve `valid`, `broken_index`, entradas y `root_hash`.
+- Manifiesto exportable firmado: `GET /api/forensics/:id/manifest` incluye `custody_root` y hashes de cadena.
+- Sellado externo/WORM: `POST /api/forensics/:id/seal` genera un manifiesto `sentinel-forensic-seal-v1` y lo firma con `FORENSIC_SEAL_KEY` (respaldo `JWT_SECRET`). Si S3 está configurado se sube como objeto con `x-amz-object-lock-mode` (`GOVERNANCE`/`COMPLIANCE`) y retención (`FORENSIC_WORM_RETENTION_DAYS`, por defecto 30 días), requiriendo Object Lock en el bucket; sin S3 se guarda en almacenamiento local en solo lectura (`provider=local`, no es WORM real). Sellos: `GET /api/forensics/:id/seals`.
 
 ## 6. Protección
 - El agente reporta controles (firewall, antivirus, EDR, etc.) en su check-in; se almacenan en `security_controls`.
@@ -82,24 +86,29 @@
 - Remediación: `POST /api/hardening/remediate` con `finding_id`, `asset_id` o sin argumentos (todos los activos con hallazgos no superados) encola `enable_firewall`, `update_antivirus` o `run_hardening`; el agente ejecuta y reporta controles/hardening actualizados en el ack.
 
 ## 10. UEBA
-- Anomalías heurísticas sobre telemetría: `GET /api/ueba/anomalies`.
+- Anomalías sobre telemetría con línea base por tenant: `GET /api/ueba/anomalies` devuelve `anomalies`, `suppressed_count` y `settings`.
 - Tipos: `user_spike` (picos de eventos por usuario), `source_ip_spike` (picos por IP origen), `off_hours_admin` (actividad privilegiada 00:00–05:59 UTC), `new_high_severity_process` (proceso de severidad alta/crítica no visto en 30 días en el activo).
+- Línea base configurable: `GET/PUT /api/ueba/settings` con `sensitivity` (0.5–5.0; mayor = más sensible) y `min_baseline_days` (1–30). La línea base horaria se calcula por tenant sobre los días configurados excluyendo la última hora; los picos incluyen `ratio`, `baseline_hourly` y `threshold`.
+- Supresión de falsos positivos: `GET/POST /api/ueba/suppressions` y `DELETE /api/ueba/suppressions/:id` (`kind`, `entity`, `reason`, `expires_hours` o `expires_at`; `entity="*"` suprime todo el tipo). Las supresiones activas se excluyen del análisis y de la creación de incidentes.
 - `POST /api/ueba/analyze` crea incidentes `[UEBA]` con veredicto `sospechoso` (con deduplicación de 6 h para incidentes abiertos). El job `ueba.analyze` lo ejecuta periódicamente.
 
 ## 11. Playbooks SOAR con aprobaciones
 - CRUD: `GET/POST /api/playbooks`, `PATCH/DELETE /api/playbooks/:id`; ejecución manual `POST /api/playbooks/:id/run` con `incident_id` opcional.
 - Condiciones JSON: `severity`, `verdict`, `status`, `title_contains`, `tags` (valores exactos/listas, sin distinción de mayúsculas).
 - Disparadores: al crear incidentes SOC se evalúan playbooks habilitados con `trigger_event` igual al veredicto, `any` o `incident.created`.
-- Pasos ordenados: `webhook`, `notify`, `tag_incident`, `block_ip`, `isolate_asset`, `restore_network`, `command`, `kill_process`.
+- Pasos ordenados: `webhook`, `notify`, `tag_incident`, `block_ip`, `isolate_asset`, `restore_network`, `command`, `kill_process`. Cada paso admite `retries` (0–5) para reintentar fallos; el resultado registra `attempts`.
 - Acciones destructivas (`block_ip`, `isolate_asset`, `restore_network`, `command`, `kill_process`) requieren aprobación humana: la ejecución queda `awaiting_approval` y se aprueba/rechaza con `POST /api/playbooks/runs/:id/approve` o `/reject` (permiso de aprobación). La aprobación es atómica para evitar doble ejecución.
+- Rollback: `POST /api/playbooks/runs/:id/rollback` (permiso `proposals.approve`) revierte acciones completadas de ejecuciones `completed`, `failed` o `rejected`: `isolate_asset`↔`restore_network`, `block_ip`→desbloqueo de entidad, `command` `isolate_network`↔`restore_network` y `tag_incident`→retirada de etiquetas; el resto se marca `skipped`/no reversible. El estado pasa a `rolled_back` y se guarda `rollback_results`/`rolled_back_at`.
 - Historial: `GET /api/playbooks/runs` (filtros `incident_id`, `playbook_id`).
+- La UI del portal incluye editor visual de pasos (acción, argumentos y reintentos, con JSON avanzado como alternativa) y botón de rollback en ejecuciones.
 
 ## Límites honestos y seguridad
 - El agente es un contrato HTTP; Sentinel Ledger no instala ni modifica por sí solo el firewall del sistema operativo ni aísla hardware: ejecuta el comando en el agente/EDR conectado. `scripts/sentinel-agent.sh` simula por defecto y requiere `SENTINEL_AGENT_LIVE=1` para acciones reales.
 - El bloqueo de IP es a nivel de API; las IPs privadas/loopback nunca se bloquean automáticamente (tampoco en playbooks).
-- La importación Sigma es una aproximación: expande selecciones/listas en reglas individuales y no representa condiciones booleanas AND/OR compuestas ni correlación de eventos; revisa las reglas importadas antes de confiar en ellas.
-- La verificación forense detecta cambios en artefactos almacenados; la firma HMAC depende de `JWT_SECRET` y no sustituye sellado criptográfico externo/WORM.
-- UEBA es heurística estadística, no un modelo de ML entrenado; puede requerir ajuste según el volumen del tenant.
+- La importación Sigma soporta condiciones booleanas y correlación básica, pero no implementa todos los modificadores de Sigma (`base64`, `wide`, `cidr`, `exists`, etc.), alias de campos, `generate` de reglas de correlación ni conversión perfecta de todos los backends; revisa las reglas importadas antes de confiar en ellas.
+- La verificación forense detecta cambios en artefactos y en la cadena de custodia; el sellado WORM real requiere S3 con Object Lock y credenciales válidas. La firma HMAC usa `FORENSIC_SEAL_KEY`/`JWT_SECRET` (clave local, no KMS cloud) y la recolección del agente es de artefactos volátiles, no volcado completo de memoria/disco.
+- UEBA es un modelo estadístico heurístico con línea base y supresiones por tenant, no un modelo de ML entrenado; puede requerir ajuste según el volumen del tenant.
+- El rollback de playbooks revierte acciones soportadas y reencola comandos al agente; no es una transacción distribuida ni garantiza deshacer acciones no reversibles como `kill_process` o `update_antivirus`.
 - Los feeds aplican validación SSRF (HTTPS, bloqueo de hosts/resoluciones privadas en producción, sin redirecciones) pero dependen de la resolución DNS del entorno.
 - Las sondas de monitorización bloquean hosts privados en producción para evitar SSRF.
 - El escaneo activo solo admite rangos privados/loopback/link-local/CGNAT de hasta 256 hosts; no debe exponerse a usuarios no confiables y no descubre servicios UDP ni hace fingerprinting de versiones.

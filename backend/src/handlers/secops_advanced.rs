@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::time::Duration;
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -32,6 +33,52 @@ pub(crate) fn sign_evidence(secret: &str, bytes: &[u8]) -> String {
     format!("hmac-sha256={}", hex::encode(mac.finalize().into_bytes()))
 }
 
+pub(crate) fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .into_iter()
+                .map(|key| {
+                    format!(
+                        "{}:{}",
+                        serde_json::to_string(key).unwrap_or_default(),
+                        canonical_json(&map[key])
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(canonical_json)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn custody_entry_hash(
+    prev_hash: &str,
+    id: &str,
+    collection_id: &str,
+    company_id: &str,
+    action: &str,
+    actor_id: Option<&str>,
+    details: &Value,
+) -> String {
+    let payload = format!(
+        "{prev_hash}|{id}|{collection_id}|{company_id}|{action}|{}|{}",
+        actor_id.unwrap_or(""),
+        canonical_json(details)
+    );
+    sha256_hex(payload.as_bytes())
+}
+
 pub(crate) async fn record_custody_event(
     pool: &PgPool,
     collection_id: &str,
@@ -40,19 +87,51 @@ pub(crate) async fn record_custody_event(
     actor_id: Option<&str>,
     details: Value,
 ) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    let _: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM forensic_collections
+         WHERE id = $1 AND company_id = $2 FOR UPDATE",
+    )
+    .bind(collection_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let prev_hash: Option<String> = sqlx::query_scalar(
+        "SELECT entry_hash FROM forensic_custody_events
+         WHERE collection_id = $1 AND company_id = $2 AND entry_hash IS NOT NULL
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(collection_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let prev = prev_hash.unwrap_or_default();
+    let id = short_id("CUS");
+    let entry_hash = custody_entry_hash(
+        &prev,
+        &id,
+        collection_id,
+        company_id,
+        action,
+        actor_id,
+        &details,
+    );
     sqlx::query(
         "INSERT INTO forensic_custody_events
-            (id, collection_id, company_id, action, actor_id, details)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+            (id, collection_id, company_id, action, actor_id, details, prev_hash, entry_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
-    .bind(short_id("CUS"))
+    .bind(&id)
     .bind(collection_id)
     .bind(company_id)
     .bind(action)
     .bind(actor_id)
-    .bind(details)
-    .execute(pool)
+    .bind(&details)
+    .bind(&prev)
+    .bind(&entry_hash)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -288,11 +367,20 @@ pub async fn list_forensic_custody(
     if !exists {
         return Err(AppError::not_found("recolección forense no encontrada"));
     }
-    let rows: Vec<(String, String, Option<String>, Value, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT id, action, actor_id, details, created_at
+    let rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        Value,
+        Option<String>,
+        Option<String>,
+        i64,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, action, actor_id, details, prev_hash, entry_hash, seq, created_at
          FROM forensic_custody_events
          WHERE collection_id = $1 AND company_id = $2
-         ORDER BY created_at",
+         ORDER BY seq ASC",
     )
     .bind(&collection_id)
     .bind(&tenant.company_id)
@@ -300,8 +388,10 @@ pub async fn list_forensic_custody(
     .await?;
     Ok(Json(json!({
         "collection_id": collection_id,
-        "events": rows.into_iter().map(|(id, action, actor_id, details, created_at)| {
-            json!({"id": id, "action": action, "actor_id": actor_id, "details": details, "created_at": created_at})
+        "events": rows.into_iter().map(|(id, action, actor_id, details, prev_hash, entry_hash, seq, created_at)| {
+            json!({"id": id, "action": action, "actor_id": actor_id, "details": details,
+                   "prev_hash": prev_hash, "entry_hash": entry_hash, "seq": seq,
+                   "created_at": created_at})
         }).collect::<Vec<_>>()
     })))
 }
@@ -355,6 +445,289 @@ pub async fn append_forensic_custody(
     Ok((
         StatusCode::CREATED,
         Json(json!({"ok": true, "collection_id": collection_id, "action": action})),
+    ))
+}
+
+pub async fn verify_forensic_custody(
+    Path(collection_id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Value>> {
+    if !tenant.can_write_operations() {
+        return Err(AppError::forbidden(
+            "se requiere rol analista o administrador",
+        ));
+    }
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM forensic_collections WHERE id = $1 AND company_id = $2)",
+    )
+    .bind(&collection_id)
+    .bind(&tenant.company_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !exists {
+        return Err(AppError::not_found("recolección forense no encontrada"));
+    }
+    let rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        Value,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT id, action, actor_id, details, prev_hash, entry_hash
+         FROM forensic_custody_events
+         WHERE collection_id = $1 AND company_id = $2
+         ORDER BY seq ASC",
+    )
+    .bind(&collection_id)
+    .bind(&tenant.company_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut expected_prev = String::new();
+    let mut hashed_entries = 0usize;
+    let mut legacy_entries = 0usize;
+    let mut broken_index: Option<usize> = None;
+    for (index, (id, action, actor_id, details, prev_hash, entry_hash)) in rows.iter().enumerate() {
+        let Some(entry_hash) = entry_hash else {
+            legacy_entries += 1;
+            continue;
+        };
+        let actual_prev = prev_hash.clone().unwrap_or_default();
+        let computed = custody_entry_hash(
+            &expected_prev,
+            id,
+            &collection_id,
+            &tenant.company_id,
+            action,
+            actor_id.as_deref(),
+            details,
+        );
+        if actual_prev != expected_prev || entry_hash != &computed {
+            broken_index = Some(index);
+            break;
+        }
+        expected_prev = entry_hash.clone();
+        hashed_entries += 1;
+    }
+    let valid = broken_index.is_none();
+    Ok(Json(json!({
+        "collection_id": collection_id,
+        "valid": valid,
+        "chain_valid": valid,
+        "entries": rows.len(),
+        "hashed_entries": hashed_entries,
+        "legacy_entries": legacy_entries,
+        "broken_index": broken_index,
+        "root_hash": expected_prev
+    })))
+}
+
+pub async fn seal_forensics(
+    Path(collection_id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    if !tenant.can_write_operations() {
+        return Err(AppError::forbidden(
+            "se requiere rol analista o administrador",
+        ));
+    }
+    let row: Option<(
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, incident_id, asset_id, status, artifacts_hash, signature, completed_at
+         FROM forensic_collections WHERE id = $1 AND company_id = $2",
+    )
+    .bind(&collection_id)
+    .bind(&tenant.company_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((_id, incident_id, asset_id, status, hash, signature, completed_at)) = row else {
+        return Err(AppError::not_found("recolección forense no encontrada"));
+    };
+    if status != "completed" {
+        return Err(AppError::bad_request(
+            "solo se puede sellar una recolección completada",
+        ));
+    }
+    let Some(hash) = hash else {
+        return Err(AppError::bad_request("la recolección no tiene hash"));
+    };
+    let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT id, action, prev_hash, COALESCE(entry_hash, '')
+         FROM forensic_custody_events
+         WHERE collection_id = $1 AND company_id = $2
+         ORDER BY seq ASC",
+    )
+    .bind(&collection_id)
+    .bind(&tenant.company_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let custody_root = rows
+        .iter()
+        .rev()
+        .map(|row| row.3.clone())
+        .find(|hash| !hash.is_empty())
+        .unwrap_or_default();
+    let now = Utc::now();
+    let seal_key = state
+        .config
+        .forensic_seal_key
+        .as_deref()
+        .unwrap_or(&state.config.jwt_secret);
+    let provider = if state.config.s3.is_some() {
+        "s3-worm"
+    } else {
+        "local"
+    };
+    let mode = state.config.forensic_worm_mode.clone();
+    let retention_until = (now + chrono::Duration::days(state.config.forensic_worm_retention_days))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let object_key = format!(
+        "forensics/{}/{}/manifest.json",
+        tenant.company_id, collection_id
+    );
+    let manifest_payload = json!({
+        "kind": "sentinel-forensic-seal-v1",
+        "collection_id": collection_id,
+        "company_id": tenant.company_id,
+        "incident_id": incident_id,
+        "asset_id": asset_id,
+        "artifacts_hash": hash,
+        "signature": signature,
+        "completed_at": completed_at,
+        "custody_root": custody_root,
+        "custody_entries": rows.len(),
+        "provider": provider,
+        "worm_mode": mode,
+        "retention_until": retention_until,
+        "sealed_at": now,
+        "sealed_by": tenant.user_id
+    });
+    let payload_bytes = serde_json::to_vec_pretty(&manifest_payload)
+        .map_err(|_| AppError::internal("no se pudo serializar el manifiesto forense"))?;
+    let seal_hash = sha256_hex(&payload_bytes);
+    let seal_hmac = sign_evidence(seal_key, &payload_bytes);
+    let worm_uri = crate::services::storage::put_worm_object(
+        &state,
+        &object_key,
+        &payload_bytes,
+        &retention_until,
+        &mode,
+    )
+    .await?;
+    let object_uri = worm_uri.unwrap_or_else(|| format!("local:{object_key}"));
+    let seal_id = short_id("SEAL");
+    let key_source = if state.config.forensic_seal_key.is_some() {
+        "FORENSIC_SEAL_KEY"
+    } else {
+        "JWT_SECRET"
+    };
+    let details = json!({
+        "artifacts_hash": hash,
+        "custody_root": custody_root,
+        "worm_mode": mode,
+        "retention_until": retention_until,
+        "object_uri": object_uri,
+        "key_source": key_source
+    });
+    let created_at: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO forensic_seals
+            (id, collection_id, company_id, provider, object_key, seal_hash, hmac, details)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING created_at",
+    )
+    .bind(&seal_id)
+    .bind(&collection_id)
+    .bind(&tenant.company_id)
+    .bind(provider)
+    .bind(&object_key)
+    .bind(&seal_hash)
+    .bind(&seal_hmac)
+    .bind(&details)
+    .fetch_one(&state.pool)
+    .await?;
+    record_custody_event(
+        &state.pool,
+        &collection_id,
+        &tenant.company_id,
+        "sealed",
+        Some(&tenant.user_id),
+        json!({"seal_id": seal_id, "seal_hash": seal_hash, "provider": provider,
+               "object_uri": object_uri}),
+    )
+    .await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "forensics.sealed",
+        "forensic_collection",
+        &collection_id,
+        json!({"seal_id": seal_id, "provider": provider, "seal_hash": seal_hash}),
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": seal_id, "collection_id": collection_id, "provider": provider,
+            "object_key": object_key, "object_uri": object_uri,
+            "seal_hash": seal_hash, "hmac": seal_hmac, "details": details,
+            "created_at": created_at
+        })),
+    ))
+}
+
+pub async fn list_forensic_seals(
+    Path(collection_id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Vec<Value>>> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM forensic_collections WHERE id = $1 AND company_id = $2)",
+    )
+    .bind(&collection_id)
+    .bind(&tenant.company_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !exists {
+        return Err(AppError::not_found("recolección forense no encontrada"));
+    }
+    let rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        Value,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, provider, object_key, seal_hash, hmac, details, created_at
+         FROM forensic_seals WHERE collection_id = $1 AND company_id = $2
+         ORDER BY created_at DESC",
+    )
+    .bind(&collection_id)
+    .bind(&tenant.company_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(
+                |(id, provider, object_key, seal_hash, hmac, details, created_at)| {
+                    json!({"id": id, "provider": provider, "object_key": object_key,
+                       "seal_hash": seal_hash, "hmac": hmac, "details": details,
+                       "created_at": created_at})
+                },
+            )
+            .collect(),
     ))
 }
 
@@ -456,15 +829,27 @@ pub async fn forensic_manifest(
     else {
         return Err(AppError::not_found("recolección forense no encontrada"));
     };
-    let events: Vec<(String, String, Option<String>, Value, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT id, action, actor_id, details, created_at
+    let events: Vec<(
+        String,
+        String,
+        Option<String>,
+        Value,
+        Option<String>,
+        Option<String>,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, action, actor_id, details, prev_hash, entry_hash, created_at
          FROM forensic_custody_events WHERE collection_id = $1 AND company_id = $2
-         ORDER BY created_at",
+         ORDER BY seq ASC",
     )
     .bind(&collection_id)
     .bind(&tenant.company_id)
     .fetch_all(&state.pool)
     .await?;
+    let custody_root = events
+        .last()
+        .and_then(|event| event.5.clone())
+        .unwrap_or_default();
     record_custody_event(
         &state.pool,
         &collection_id,
@@ -480,8 +865,10 @@ pub async fn forensic_manifest(
             "artifacts": artifacts, "artifacts_hash": hash, "signature": signature,
             "created_at": created_at, "completed_at": completed_at
         },
-        "custody": events.into_iter().map(|(id, action, actor_id, details, created_at)| {
-            json!({"id": id, "action": action, "actor_id": actor_id, "details": details, "created_at": created_at})
+        "custody_root": custody_root,
+        "custody": events.into_iter().map(|(id, action, actor_id, details, prev_hash, entry_hash, created_at)| {
+            json!({"id": id, "action": action, "actor_id": actor_id, "details": details,
+                   "prev_hash": prev_hash, "entry_hash": entry_hash, "created_at": created_at})
         }).collect::<Vec<_>>(),
         "exported_at": Utc::now(),
         "exported_by": tenant.user_id
@@ -1730,161 +2117,8 @@ pub async fn remediate_hardening(
 }
 
 // ---------------------------------------------------------------------------
-// Importación de reglas Sigma
+// Importación de reglas Sigma (condiciones booleanas y correlación)
 // ---------------------------------------------------------------------------
-
-fn yaml_str(mapping: &serde_yaml::Mapping, key: &str) -> Option<String> {
-    let key = serde_yaml::Value::String(key.to_string());
-    match mapping.get(&key)? {
-        serde_yaml::Value::String(value) => Some(value.trim().to_string()),
-        serde_yaml::Value::Number(value) => Some(value.to_string()),
-        serde_yaml::Value::Bool(value) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
-fn map_sigma_severity(level: Option<&str>) -> &'static str {
-    match level.unwrap_or("high").trim().to_lowercase().as_str() {
-        "critical" => "critica",
-        "high" => "alta",
-        "medium" => "media",
-        "low" | "informational" => "baja",
-        _ => "alta",
-    }
-}
-
-fn map_sigma_field(field: &str) -> String {
-    match field {
-        "Image" | "NewProcessName" | "ProcessName" => "process_name".to_string(),
-        "CommandLine" | "ProcessCommandLine" => "command_line".to_string(),
-        "User" | "UserName" | "TargetUserName" | "SubjectUserName" => "user_name".to_string(),
-        "SourceIp" | "SourceIP" | "SrcIp" | "RemoteIp" | "SourceAddress" => "source_ip".to_string(),
-        "DestinationIp" | "DestinationIP" | "DestIp" | "DestinationAddress" => {
-            "dest_ip".to_string()
-        }
-        "TargetFilename" | "ImageLoaded" | "FilePath" => "file_path".to_string(),
-        "Hashes" | "Hash" | "SHA256" => "file_hash".to_string(),
-        other => format!("raw.{}", other.to_lowercase()),
-    }
-}
-
-fn sigma_operator(modifiers: &[&str]) -> &'static str {
-    let lower: Vec<String> = modifiers.iter().map(|m| m.to_lowercase()).collect();
-    if lower.iter().any(|m| m == "contains") {
-        "contains"
-    } else if lower.iter().any(|m| m == "endswith") {
-        "suffix"
-    } else if lower.iter().any(|m| m == "startswith") {
-        "prefix"
-    } else if lower.iter().any(|m| m == "re") {
-        "regex"
-    } else if lower.iter().any(|m| m == "gt") {
-        "gt"
-    } else if lower.iter().any(|m| m == "lt") {
-        "lt"
-    } else {
-        "equals"
-    }
-}
-
-fn sigma_event_type(mapping: &serde_yaml::Mapping) -> String {
-    let Some(logsource) = mapping
-        .get(serde_yaml::Value::String("logsource".to_string()))
-        .and_then(serde_yaml::Value::as_mapping)
-    else {
-        return String::new();
-    };
-    let category = yaml_str(logsource, "category")
-        .unwrap_or_default()
-        .to_lowercase();
-    match category.as_str() {
-        "process_creation" | "process_creation_linux" | "process_creation_windows" => {
-            "process_start".to_string()
-        }
-        "network_connection" => "network_connection".to_string(),
-        "file_event" | "file_creation" | "file_delete" => "file_event".to_string(),
-        "dns_query" | "dns" => "dns_query".to_string(),
-        "registry_event" | "registry_set" | "registry_add" => "registry_event".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn sigma_mitre(mapping: &serde_yaml::Mapping) -> String {
-    let Some(tags) = mapping
-        .get(serde_yaml::Value::String("tags".to_string()))
-        .and_then(serde_yaml::Value::as_sequence)
-    else {
-        return String::new();
-    };
-    let mut techniques: Vec<String> = tags
-        .iter()
-        .filter_map(serde_yaml::Value::as_str)
-        .filter_map(|tag| {
-            let lowered = tag.trim().to_lowercase();
-            lowered
-                .strip_prefix("attack.t")
-                .map(|rest| format!("T{}", rest.to_uppercase()))
-                .or_else(|| {
-                    lowered
-                        .strip_prefix("attack.")
-                        .filter(|rest| rest.starts_with('t'))
-                        .map(|rest| rest.to_uppercase())
-                })
-        })
-        .collect();
-    techniques.sort();
-    techniques.dedup();
-    techniques.join(", ")
-}
-
-fn sigma_included_selections(keys: &[String], condition: &str) -> Vec<String> {
-    if condition.trim().is_empty() {
-        return keys.to_vec();
-    }
-    let lower = condition.to_lowercase();
-    let not_regex = regex::Regex::new(r"not\s+([a-z0-9_*]+)").expect("regex not");
-    let wildcard_regex =
-        regex::Regex::new(r"(?:all|any|\d+)\s+of\s+([a-z0-9_]+)\*").expect("regex wildcard");
-    let excluded: Vec<String> = not_regex
-        .captures_iter(&lower)
-        .filter_map(|capture| capture.get(1))
-        .map(|m| m.as_str().to_string())
-        .collect();
-    let wildcard_prefixes: Vec<String> = wildcard_regex
-        .captures_iter(&lower)
-        .filter_map(|capture| capture.get(1))
-        .map(|m| m.as_str().to_string())
-        .collect();
-    let mut included = Vec::new();
-    for key in keys {
-        let lowered = key.to_lowercase();
-        let is_excluded = excluded.iter().any(|pattern| {
-            pattern == &lowered
-                || pattern
-                    .strip_suffix('*')
-                    .is_some_and(|prefix| lowered.starts_with(prefix))
-        });
-        if is_excluded {
-            continue;
-        }
-        let directly_referenced = lower.contains(&lowered);
-        let wildcard_referenced = wildcard_prefixes
-            .iter()
-            .any(|prefix| lowered.starts_with(prefix));
-        if directly_referenced || wildcard_referenced {
-            included.push(key.clone());
-        }
-    }
-    if included.is_empty() {
-        keys.iter()
-            .find(|key| !key.to_lowercase().starts_with("filter"))
-            .cloned()
-            .into_iter()
-            .collect()
-    } else {
-        included
-    }
-}
 
 #[derive(Deserialize)]
 struct SigmaImportBody {
@@ -1894,126 +2128,9 @@ struct SigmaImportBody {
     pub yaml: Option<String>,
 }
 
-struct SigmaDraft {
-    name: String,
-    field: String,
-    operator: String,
-    value: String,
-    event_type: String,
-    severity: String,
-    mitre: String,
-}
-
-fn parse_sigma_documents(raw_yaml: &str) -> AppResult<(usize, Vec<SigmaDraft>)> {
-    let mut drafts = Vec::new();
-    let mut docs = 0usize;
-    for document in serde_yaml::Deserializer::from_str(raw_yaml) {
-        let value = serde_yaml::Value::deserialize(document)
-            .map_err(|_| AppError::bad_request("YAML Sigma inválido"))?;
-        let Some(mapping) = value.as_mapping() else {
-            continue;
-        };
-        let title = yaml_str(mapping, "title")
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "Regla Sigma importada".to_string());
-        if title.chars().count() > 120 {
-            return Err(AppError::bad_request("title Sigma demasiado largo"));
-        }
-        let level = yaml_str(mapping, "level");
-        let severity = map_sigma_severity(level.as_deref()).to_string();
-        let mitre = sigma_mitre(mapping);
-        let event_type = sigma_event_type(mapping);
-        let Some(detection) = mapping
-            .get(serde_yaml::Value::String("detection".to_string()))
-            .and_then(serde_yaml::Value::as_mapping)
-        else {
-            continue;
-        };
-        let condition = yaml_str(detection, "condition").unwrap_or_else(|| "selection".to_string());
-        let selection_keys: Vec<String> = detection
-            .keys()
-            .filter_map(serde_yaml::Value::as_str)
-            .filter(|key| *key != "condition")
-            .map(str::to_string)
-            .collect();
-        let included = sigma_included_selections(&selection_keys, &condition);
-        let mut candidates: Vec<(String, String, String, String)> = Vec::new();
-        for selection_key in included {
-            let Some(selection) = detection.get(serde_yaml::Value::String(selection_key)) else {
-                continue;
-            };
-            let maps: Vec<&serde_yaml::Mapping> = match selection {
-                serde_yaml::Value::Mapping(map) => vec![map],
-                serde_yaml::Value::Sequence(items) => items
-                    .iter()
-                    .filter_map(serde_yaml::Value::as_mapping)
-                    .collect(),
-                _ => Vec::new(),
-            };
-            for map in maps {
-                for (field_key, field_value) in map {
-                    let Some(field_key) = field_key.as_str() else {
-                        continue;
-                    };
-                    let parts: Vec<&str> = field_key.split('|').collect();
-                    let field = map_sigma_field(parts[0]);
-                    let operator = sigma_operator(&parts[1..]);
-                    let values: Vec<String> = match field_value {
-                        serde_yaml::Value::Sequence(items) => items
-                            .iter()
-                            .filter_map(|item| match item {
-                                serde_yaml::Value::String(s) => Some(s.trim().to_string()),
-                                serde_yaml::Value::Number(n) => Some(n.to_string()),
-                                serde_yaml::Value::Bool(b) => Some(b.to_string()),
-                                _ => None,
-                            })
-                            .filter(|value| !value.is_empty())
-                            .collect(),
-                        serde_yaml::Value::String(value) => vec![value.trim().to_string()]
-                            .into_iter()
-                            .filter(|v| !v.is_empty())
-                            .collect(),
-                        serde_yaml::Value::Number(value) => vec![value.to_string()],
-                        serde_yaml::Value::Bool(value) => vec![value.to_string()],
-                        _ => Vec::new(),
-                    };
-                    for value in values {
-                        if operator == "regex" && regex::Regex::new(&value).is_err() {
-                            continue;
-                        }
-                        candidates.push((
-                            field.clone(),
-                            operator.to_string(),
-                            truncate_chars(&value, 500),
-                            event_type.clone(),
-                        ));
-                    }
-                }
-            }
-        }
-        if candidates.is_empty() {
-            continue;
-        }
-        docs += 1;
-        let total = candidates.len();
-        for (index, (field, operator, value, event_type)) in candidates.into_iter().enumerate() {
-            let name = if total > 1 {
-                truncate_chars(&format!("{} (#{})", title, index + 1), 120)
-            } else {
-                title.clone()
-            };
-            drafts.push(SigmaDraft {
-                name,
-                field,
-                operator,
-                value,
-                event_type,
-                severity: severity.clone(),
-                mitre: mitre.clone(),
-            });
-        }
-    }
-    Ok((docs, drafts))
+enum PreparedSigma {
+    Detection(super::secops_sigma::SigmaRuleSpec),
+    Correlation(super::secops_sigma::SigmaCorrelationSpec),
 }
 
 pub async fn import_sigma_rules(
@@ -2053,36 +2170,116 @@ pub async fn import_sigma_rules(
             "YAML Sigma demasiado grande (máx. 200 KB)",
         ));
     }
-    let (docs, drafts) = parse_sigma_documents(&raw_yaml)?;
-    if drafts.is_empty() {
+    let documents = super::secops_sigma::parse_sigma_documents(&raw_yaml)?;
+    if documents.is_empty() {
         return Err(AppError::bad_request(
             "no se encontraron selecciones Sigma válidas en el YAML",
         ));
     }
+    let ids: Vec<String> = documents.iter().map(|_| short_id("DR")).collect();
+    let mut titles: HashMap<String, (String, bool)> = HashMap::new();
+    for (document, id) in documents.iter().zip(ids.iter()) {
+        let is_detection = document.detection.is_some();
+        titles.insert(document.title.to_lowercase(), (id.clone(), is_detection));
+        if let Some(yaml_id) = &document.yaml_id {
+            titles.insert(yaml_id.to_lowercase(), (id.clone(), is_detection));
+        }
+    }
+    let mut prepared: Vec<PreparedSigma> = Vec::with_capacity(documents.len());
+    for document in &documents {
+        if let Some(spec) = &document.detection {
+            prepared.push(PreparedSigma::Detection(spec.clone()));
+            continue;
+        }
+        let Some(correlation) = &document.correlation else {
+            return Err(AppError::bad_request(
+                "documento Sigma sin detection ni correlation",
+            ));
+        };
+        let mut rule_ids = Vec::new();
+        for reference in &correlation.rule_refs {
+            let Some((rule_id, is_detection)) = titles.get(&reference.to_lowercase()) else {
+                return Err(AppError::bad_request(format!(
+                    "la correlación '{}' referencia una regla desconocida: {reference}",
+                    document.title
+                )));
+            };
+            if !is_detection {
+                return Err(AppError::bad_request(format!(
+                    "la correlación '{}' solo puede referenciar reglas de detección: {reference}",
+                    document.title
+                )));
+            }
+            rule_ids.push(rule_id.clone());
+        }
+        let spec = super::secops_sigma::SigmaCorrelationSpec {
+            kind: super::secops_sigma::default_correlation_kind(),
+            correlation_type: correlation.correlation_type.clone(),
+            rule_ids,
+            group_by: correlation.group_by.clone(),
+            value_field: correlation.value_field.clone(),
+            timespan_seconds: correlation.timespan_seconds,
+            threshold: correlation.threshold,
+            condition_op: correlation.condition_op.clone(),
+        };
+        prepared.push(PreparedSigma::Correlation(spec));
+    }
+
     let mut created = Vec::new();
-    for draft in drafts {
-        let id = short_id("DR");
+    for ((document, id), prepared) in documents.iter().zip(ids.iter()).zip(prepared.iter()) {
+        let (kind, event_type, field, operator, value, sigma_value) = match prepared {
+            PreparedSigma::Detection(spec) => {
+                let (field, operator, value) = spec
+                    .first_condition()
+                    .unwrap_or_else(|| (String::new(), "contains".to_string(), String::new()));
+                let sigma_value = serde_json::to_value(spec)
+                    .map_err(|_| AppError::internal("no se pudo serializar la regla Sigma"))?;
+                (
+                    "detection",
+                    document.event_type.clone(),
+                    field,
+                    operator,
+                    value,
+                    sigma_value,
+                )
+            }
+            PreparedSigma::Correlation(spec) => {
+                let sigma_value = serde_json::to_value(spec).map_err(|_| {
+                    AppError::internal("no se pudo serializar la correlación Sigma")
+                })?;
+                (
+                    "correlation",
+                    String::new(),
+                    String::new(),
+                    "correlation".to_string(),
+                    String::new(),
+                    sigma_value,
+                )
+            }
+        };
         let created_at: DateTime<Utc> = sqlx::query_scalar(
             "INSERT INTO detection_rules
-                (id, company_id, name, event_type, field, operator, value, severity, mitre, enabled)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE)
+                (id, company_id, name, event_type, field, operator, value, severity, mitre, enabled, sigma)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE, $10)
              RETURNING created_at",
         )
-        .bind(&id)
+        .bind(id)
         .bind(&tenant.company_id)
-        .bind(&draft.name)
-        .bind(&draft.event_type)
-        .bind(&draft.field)
-        .bind(&draft.operator)
-        .bind(&draft.value)
-        .bind(&draft.severity)
-        .bind(&draft.mitre)
+        .bind(&document.title)
+        .bind(&event_type)
+        .bind(&field)
+        .bind(&operator)
+        .bind(&value)
+        .bind(&document.severity)
+        .bind(&document.mitre)
+        .bind(&sigma_value)
         .fetch_one(&state.pool)
         .await?;
         created.push(json!({
-            "id": id, "name": draft.name, "event_type": draft.event_type,
-            "field": draft.field, "operator": draft.operator, "value": draft.value,
-            "severity": draft.severity, "mitre": draft.mitre, "created_at": created_at
+            "id": id, "name": document.title, "kind": kind,
+            "event_type": event_type, "field": field, "operator": operator,
+            "value": value, "severity": document.severity, "mitre": document.mitre,
+            "composite": true, "created_at": created_at
         }));
     }
     crate::audit::record(
@@ -2092,12 +2289,16 @@ pub async fn import_sigma_rules(
         "detection_rules.sigma_imported",
         "detection_rule",
         &tenant.company_id,
-        json!({"documents": docs, "rules": created.len()}),
+        json!({"documents": documents.len(), "rules": created.len()}),
     )
     .await;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"imported": created.len(), "documents": docs, "rules": created})),
+        Json(json!({
+            "imported": created.len(),
+            "documents": documents.len(),
+            "rules": created
+        })),
     ))
 }
 
@@ -2105,31 +2306,77 @@ pub async fn import_sigma_rules(
 // UEBA: anomalías de comportamiento sobre telemetría
 // ---------------------------------------------------------------------------
 
-async fn compute_ueba_anomalies(state: &AppState, company_id: &str) -> AppResult<Vec<Value>> {
+async fn ueba_company_settings(pool: &PgPool, company_id: &str) -> AppResult<(f64, i32)> {
+    let row: Option<(f64, i32)> = sqlx::query_as(
+        "SELECT sensitivity, min_baseline_days FROM ueba_settings WHERE company_id = $1",
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await?;
+    let (sensitivity, days) = row.unwrap_or((1.0, 7));
+    Ok((sensitivity.clamp(0.5, 5.0), days.clamp(1, 30)))
+}
+
+async fn compute_ueba_anomalies(
+    state: &AppState,
+    company_id: &str,
+) -> AppResult<(Vec<Value>, usize)> {
+    let (sensitivity, baseline_days) = ueba_company_settings(&state.pool, company_id).await?;
+    // Mayor sensibilidad => umbral más bajo y por tanto más anomalías.
+    let multiplier = 1.0 / sensitivity;
+    let baseline_hours = ((baseline_days as f64) * 24.0 - 1.0).max(1.0);
+    let suppressions: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, entity FROM ueba_suppressions
+         WHERE company_id = $1 AND (expires_at IS NULL OR expires_at > NOW())",
+    )
+    .bind(company_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let is_suppressed = |kind: &str, entity: &str| {
+        suppressions
+            .iter()
+            .any(|(suppressed_kind, suppressed_entity)| {
+                suppressed_kind.eq_ignore_ascii_case(kind)
+                    && (suppressed_entity == "*" || suppressed_entity.eq_ignore_ascii_case(entity))
+            })
+    };
+    let mut suppressed_count = 0usize;
     let mut anomalies = Vec::new();
     let user_rows: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT user_name,
                 COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour')::bigint,
                 COUNT(*) FILTER (WHERE created_at <= NOW() - INTERVAL '1 hour')::bigint
          FROM telemetry_events
-         WHERE company_id = $1 AND user_name <> '' AND created_at > NOW() - INTERVAL '7 days'
+         WHERE company_id = $1 AND user_name <> ''
+           AND created_at > NOW() - ($2 * INTERVAL '1 day')
          GROUP BY user_name",
     )
     .bind(company_id)
+    .bind(baseline_days)
     .fetch_all(&state.pool)
     .await?;
     for (user_name, recent, baseline) in user_rows {
-        let hourly = (baseline as f64 / 167.0).max(0.5);
-        if recent >= 5 && (recent as f64) > 3.0 * hourly {
+        let hourly = (baseline as f64 / baseline_hours).max(0.5);
+        let threshold = 3.0 * multiplier * hourly;
+        let recent_f = recent as f64;
+        if recent >= 5 && recent_f > threshold {
+            if is_suppressed("user_spike", &user_name) {
+                suppressed_count += 1;
+                continue;
+            }
             anomalies.push(json!({
                 "kind": "user_spike",
                 "entity": user_name,
                 "severity": "alta",
                 "recent_events": recent,
-                "baseline_events_7d": baseline,
+                "baseline_events": baseline,
+                "baseline_days": baseline_days,
+                "baseline_hourly": (hourly * 100.0).round() / 100.0,
+                "ratio": ((recent_f / hourly) * 10.0).round() / 10.0,
+                "threshold": (threshold * 10.0).round() / 10.0,
                 "detail": format!(
-                    "El usuario '{}' generó {} eventos en la última hora (línea base ~{:.1}/hora).",
-                    user_name, recent, hourly
+                    "El usuario '{}' generó {} eventos en la última hora (línea base del tenant ~{:.1}/hora en {} días).",
+                    user_name, recent, hourly, baseline_days
                 )
             }));
         }
@@ -2139,24 +2386,36 @@ async fn compute_ueba_anomalies(state: &AppState, company_id: &str) -> AppResult
                 COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour')::bigint,
                 COUNT(*) FILTER (WHERE created_at <= NOW() - INTERVAL '1 hour')::bigint
          FROM telemetry_events
-         WHERE company_id = $1 AND source_ip <> '' AND created_at > NOW() - INTERVAL '7 days'
+         WHERE company_id = $1 AND source_ip <> ''
+           AND created_at > NOW() - ($2 * INTERVAL '1 day')
          GROUP BY source_ip",
     )
     .bind(company_id)
+    .bind(baseline_days)
     .fetch_all(&state.pool)
     .await?;
     for (source_ip, recent, baseline) in source_rows {
-        let hourly = (baseline as f64 / 167.0).max(1.0);
-        if recent >= 10 && (recent as f64) > 4.0 * hourly {
+        let hourly = (baseline as f64 / baseline_hours).max(1.0);
+        let threshold = 4.0 * multiplier * hourly;
+        let recent_f = recent as f64;
+        if recent >= 10 && recent_f > threshold {
+            if is_suppressed("source_ip_spike", &source_ip) {
+                suppressed_count += 1;
+                continue;
+            }
             anomalies.push(json!({
                 "kind": "source_ip_spike",
                 "entity": source_ip,
                 "severity": "alta",
                 "recent_events": recent,
-                "baseline_events_7d": baseline,
+                "baseline_events": baseline,
+                "baseline_days": baseline_days,
+                "baseline_hourly": (hourly * 100.0).round() / 100.0,
+                "ratio": ((recent_f / hourly) * 10.0).round() / 10.0,
+                "threshold": (threshold * 10.0).round() / 10.0,
                 "detail": format!(
-                    "La IP '{}' originó {} eventos en la última hora (línea base ~{:.1}/hora).",
-                    source_ip, recent, hourly
+                    "La IP '{}' originó {} eventos en la última hora (línea base del tenant ~{:.1}/hora en {} días).",
+                    source_ip, recent, hourly, baseline_days
                 )
             }));
         }
@@ -2175,6 +2434,10 @@ async fn compute_ueba_anomalies(state: &AppState, company_id: &str) -> AppResult
     .fetch_all(&state.pool)
     .await?;
     for (user_name, count) in off_hours {
+        if is_suppressed("off_hours_admin", &user_name) {
+            suppressed_count += 1;
+            continue;
+        }
         anomalies.push(json!({
             "kind": "off_hours_admin",
             "entity": user_name,
@@ -2207,6 +2470,10 @@ async fn compute_ueba_anomalies(state: &AppState, company_id: &str) -> AppResult
     .fetch_all(&state.pool)
     .await?;
     for (asset_id, hostname, process_name, count) in new_processes {
+        if is_suppressed("new_high_severity_process", &process_name) {
+            suppressed_count += 1;
+            continue;
+        }
         let host = hostname
             .clone()
             .unwrap_or_else(|| "activo desconocido".to_string());
@@ -2223,21 +2490,230 @@ async fn compute_ueba_anomalies(state: &AppState, company_id: &str) -> AppResult
             )
         }));
     }
-    Ok(anomalies)
+    Ok((anomalies, suppressed_count))
 }
 
 pub async fn ueba_anomalies(
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
 ) -> AppResult<Json<Value>> {
-    let anomalies = compute_ueba_anomalies(&state, &tenant.company_id).await?;
+    let (anomalies, suppressed_count) = compute_ueba_anomalies(&state, &tenant.company_id).await?;
+    let (sensitivity, min_baseline_days) =
+        ueba_company_settings(&state.pool, &tenant.company_id).await?;
+    Ok(Json(json!({
+        "count": anomalies.len(),
+        "suppressed_count": suppressed_count,
+        "settings": {
+            "sensitivity": sensitivity,
+            "min_baseline_days": min_baseline_days
+        },
+        "anomalies": anomalies
+    })))
+}
+
+pub async fn get_ueba_settings(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Value>> {
+    let (sensitivity, min_baseline_days) =
+        ueba_company_settings(&state.pool, &tenant.company_id).await?;
+    Ok(Json(json!({
+        "sensitivity": sensitivity,
+        "min_baseline_days": min_baseline_days
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UebaSettingsInput {
+    #[serde(default)]
+    pub sensitivity: Option<f64>,
+    #[serde(default)]
+    pub min_baseline_days: Option<i32>,
+}
+
+pub async fn update_ueba_settings(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Json(payload): Json<UebaSettingsInput>,
+) -> AppResult<Json<Value>> {
+    if !tenant.can_write_operations() {
+        return Err(AppError::forbidden(
+            "se requiere rol analista o administrador",
+        ));
+    }
+    let (current_sensitivity, current_days) =
+        ueba_company_settings(&state.pool, &tenant.company_id).await?;
+    let sensitivity = payload.sensitivity.unwrap_or(current_sensitivity);
+    if !sensitivity.is_finite() || !(0.5..=5.0).contains(&sensitivity) {
+        return Err(AppError::bad_request(
+            "sensitivity debe estar entre 0.5 y 5.0",
+        ));
+    }
+    let min_baseline_days = payload.min_baseline_days.unwrap_or(current_days);
+    if !(1..=30).contains(&min_baseline_days) {
+        return Err(AppError::bad_request(
+            "min_baseline_days debe estar entre 1 y 30",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO ueba_settings (company_id, sensitivity, min_baseline_days, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (company_id) DO UPDATE
+         SET sensitivity = EXCLUDED.sensitivity,
+             min_baseline_days = EXCLUDED.min_baseline_days,
+             updated_at = NOW()",
+    )
+    .bind(&tenant.company_id)
+    .bind(sensitivity)
+    .bind(min_baseline_days)
+    .execute(&state.pool)
+    .await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "ueba.settings_updated",
+        "ueba_settings",
+        &tenant.company_id,
+        json!({"sensitivity": sensitivity, "min_baseline_days": min_baseline_days}),
+    )
+    .await;
+    Ok(Json(json!({
+        "sensitivity": sensitivity,
+        "min_baseline_days": min_baseline_days
+    })))
+}
+
+pub async fn list_ueba_suppressions(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Vec<Value>>> {
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        Option<DateTime<Utc>>,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, kind, entity, reason, expires_at, created_at
+             FROM ueba_suppressions WHERE company_id = $1
+             ORDER BY created_at DESC LIMIT 200",
+    )
+    .bind(&tenant.company_id)
+    .fetch_all(&state.pool)
+    .await?;
     Ok(Json(
-        json!({"count": anomalies.len(), "anomalies": anomalies}),
+        rows.into_iter()
+            .map(|(id, kind, entity, reason, expires_at, created_at)| {
+                json!({"id": id, "kind": kind, "entity": entity, "reason": reason,
+                       "expires_at": expires_at, "created_at": created_at})
+            })
+            .collect(),
     ))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UebaSuppressionInput {
+    pub kind: String,
+    pub entity: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub expires_hours: Option<i64>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+pub async fn create_ueba_suppression(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Json(payload): Json<UebaSuppressionInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    if !tenant.can_write_operations() {
+        return Err(AppError::forbidden(
+            "se requiere rol analista o administrador",
+        ));
+    }
+    let kind = payload.kind.trim().to_lowercase();
+    if !matches!(
+        kind.as_str(),
+        "user_spike" | "source_ip_spike" | "off_hours_admin" | "new_high_severity_process"
+    ) {
+        return Err(AppError::bad_request("kind de supresión UEBA inválido"));
+    }
+    let entity = payload.entity.trim();
+    if entity.is_empty() || entity.chars().count() > 200 {
+        return Err(AppError::bad_request("entity obligatorio (máx. 200)"));
+    }
+    if payload.reason.chars().count() > 500 {
+        return Err(AppError::bad_request("reason demasiado largo (máx. 500)"));
+    }
+    let expires_at = payload.expires_at.or_else(|| {
+        payload
+            .expires_hours
+            .map(|hours| Utc::now() + chrono::Duration::hours(hours.clamp(1, 24 * 365)))
+    });
+    let id = short_id("USP");
+    let returned_id: String = sqlx::query_scalar(
+        "INSERT INTO ueba_suppressions
+            (id, company_id, kind, entity, reason, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (company_id, kind, entity) DO UPDATE
+         SET reason = EXCLUDED.reason, expires_at = EXCLUDED.expires_at,
+             created_by = EXCLUDED.created_by, created_at = NOW()
+         RETURNING id",
+    )
+    .bind(&id)
+    .bind(&tenant.company_id)
+    .bind(&kind)
+    .bind(entity)
+    .bind(payload.reason.trim())
+    .bind(expires_at)
+    .bind(&tenant.user_id)
+    .fetch_one(&state.pool)
+    .await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "ueba.suppression_created",
+        "ueba_suppression",
+        &returned_id,
+        json!({"kind": kind, "entity": entity, "expires_at": expires_at}),
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"id": returned_id, "kind": kind, "entity": entity,
+                   "reason": payload.reason.trim(), "expires_at": expires_at})),
+    ))
+}
+
+pub async fn delete_ueba_suppression(
+    Path(suppression_id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Value>> {
+    if !tenant.can_write_operations() {
+        return Err(AppError::forbidden(
+            "se requiere rol analista o administrador",
+        ));
+    }
+    let affected = sqlx::query("DELETE FROM ueba_suppressions WHERE id = $1 AND company_id = $2")
+        .bind(&suppression_id)
+        .bind(&tenant.company_id)
+        .execute(&state.pool)
+        .await?
+        .rows_affected();
+    if affected == 0 {
+        return Err(AppError::not_found("supresión UEBA no encontrada"));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn analyze_ueba_for_company(state: &AppState, company_id: &str) -> AppResult<Vec<String>> {
-    let anomalies = compute_ueba_anomalies(state, company_id).await?;
+    let (anomalies, _) = compute_ueba_anomalies(state, company_id).await?;
     let mut incidents: Vec<String> = Vec::new();
     for anomaly in &anomalies {
         let kind = anomaly["kind"].as_str().unwrap_or("anomaly");
@@ -2292,10 +2768,11 @@ pub async fn analyze_ueba(
             "se requiere rol analista o administrador",
         ));
     }
-    let anomalies = compute_ueba_anomalies(&state, &tenant.company_id).await?;
+    let (anomalies, suppressed_count) = compute_ueba_anomalies(&state, &tenant.company_id).await?;
     let incident_ids = analyze_ueba_for_company(&state, &tenant.company_id).await?;
     Ok(Json(json!({
         "anomalies_count": anomalies.len(),
+        "suppressed_count": suppressed_count,
         "anomalies": anomalies,
         "incident_ids": incident_ids
     })))
@@ -2387,6 +2864,13 @@ fn validate_playbook_steps(steps: &[Value]) -> AppResult<()> {
         if let Some(args) = step.get("args") {
             if !args.is_null() && !args.is_object() {
                 return Err(AppError::bad_request("args del paso debe ser un objeto"));
+            }
+        }
+        if let Some(retries) = step.get("retries") {
+            if !retries.as_u64().is_some_and(|value| value <= 5) {
+                return Err(AppError::bad_request(
+                    "retries del paso debe ser un entero entre 0 y 5",
+                ));
             }
         }
     }
@@ -2686,14 +3170,45 @@ fn step_requires_approval(step: &Value) -> bool {
     )
 }
 
-fn step_result_value(index: usize, action: &str, result: AppResult<Value>) -> Value {
+fn step_result_value(
+    index: usize,
+    action: &str,
+    result: AppResult<Value>,
+    attempts: usize,
+) -> Value {
     match result {
         Ok(detail) => json!({
-            "index": index, "action": action, "status": "completed", "result": detail
+            "index": index, "action": action, "status": "completed",
+            "attempts": attempts, "result": detail
         }),
         Err(err) => json!({
-            "index": index, "action": action, "status": "failed", "error": err.to_string()
+            "index": index, "action": action, "status": "failed",
+            "attempts": attempts, "error": err.to_string()
         }),
+    }
+}
+
+fn step_retries(step: &Value) -> usize {
+    step.get("retries")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(5) as usize
+}
+
+async fn execute_playbook_step_with_retries(
+    state: &AppState,
+    company_id: &str,
+    incident_id: Option<&str>,
+    step: &Value,
+) -> (AppResult<Value>, usize) {
+    let max_retries = step_retries(step);
+    let mut attempts = 0usize;
+    loop {
+        attempts += 1;
+        let outcome = execute_playbook_step(state, company_id, incident_id, step).await;
+        if outcome.is_ok() || attempts > max_retries {
+            return (outcome, attempts);
+        }
     }
 }
 
@@ -2921,13 +3436,15 @@ async fn run_playbook_instance(
         if step_requires_approval(step) {
             results.push(json!({
                 "index": index, "action": action, "status": "pending_approval",
-                "args": step.get("args").cloned().unwrap_or_else(|| json!({}))
+                "args": step.get("args").cloned().unwrap_or_else(|| json!({})),
+                "retries": step_retries(step)
             }));
             awaiting = true;
             break;
         }
-        let outcome = execute_playbook_step(state, company_id, incident_id, step).await;
-        results.push(step_result_value(index, action, outcome));
+        let (outcome, attempts) =
+            execute_playbook_step_with_retries(state, company_id, incident_id, step).await;
+        results.push(step_result_value(index, action, outcome, attempts));
     }
     let has_failed = results
         .iter()
@@ -3123,8 +3640,11 @@ pub async fn list_playbook_runs(
         Value,
         DateTime<Utc>,
         Option<DateTime<Utc>>,
+        Value,
+        Option<DateTime<Utc>>,
     )> = sqlx::query_as(
-        "SELECT id, playbook_id, incident_id, status, results, created_at, completed_at
+        "SELECT id, playbook_id, incident_id, status, results, created_at, completed_at,
+                rollback_results, rolled_back_at
          FROM playbook_runs
          WHERE company_id = $1
            AND ($2::text IS NULL OR incident_id = $2)
@@ -3139,10 +3659,21 @@ pub async fn list_playbook_runs(
     Ok(Json(
         rows.into_iter()
             .map(
-                |(id, playbook_id, incident_id, status, results, created_at, completed_at)| {
+                |(
+                    id,
+                    playbook_id,
+                    incident_id,
+                    status,
+                    results,
+                    created_at,
+                    completed_at,
+                    rollback_results,
+                    rolled_back_at,
+                )| {
                     json!({"id": id, "playbook_id": playbook_id, "incident_id": incident_id,
                        "status": status, "results": results, "created_at": created_at,
-                       "completed_at": completed_at})
+                       "completed_at": completed_at, "rollback_results": rollback_results,
+                       "rolled_back_at": rolled_back_at})
                 },
             )
             .collect(),
@@ -3202,15 +3733,16 @@ pub async fn approve_playbook_run(
         .unwrap_or("")
         .to_string();
     let args = pending.get("args").cloned().unwrap_or_else(|| json!({}));
-    let pending_step = json!({"action": action, "args": args});
-    let outcome = execute_playbook_step(
+    let retries = pending.get("retries").and_then(Value::as_u64).unwrap_or(0);
+    let pending_step = json!({"action": action, "args": args, "retries": retries});
+    let (outcome, attempts) = execute_playbook_step_with_retries(
         &state,
         &tenant.company_id,
         incident_id.as_deref(),
         &pending_step,
     )
     .await;
-    results[position] = step_result_value(index, &action, outcome);
+    results[position] = step_result_value(index, &action, outcome, attempts);
     let mut awaiting = false;
     if let Some(playbook_id) = playbook_id.as_deref() {
         let steps: Vec<Value> = sqlx::query_scalar::<_, Value>(
@@ -3228,15 +3760,25 @@ pub async fn approve_playbook_run(
                 results.push(json!({
                     "index": step_index, "action": step_action_name,
                     "status": "pending_approval",
-                    "args": step.get("args").cloned().unwrap_or_else(|| json!({}))
+                    "args": step.get("args").cloned().unwrap_or_else(|| json!({})),
+                    "retries": step_retries(step)
                 }));
                 awaiting = true;
                 break;
             }
-            let outcome =
-                execute_playbook_step(&state, &tenant.company_id, incident_id.as_deref(), step)
-                    .await;
-            results.push(step_result_value(step_index, step_action_name, outcome));
+            let (outcome, attempts) = execute_playbook_step_with_retries(
+                &state,
+                &tenant.company_id,
+                incident_id.as_deref(),
+                step,
+            )
+            .await;
+            results.push(step_result_value(
+                step_index,
+                step_action_name,
+                outcome,
+                attempts,
+            ));
         }
     }
     let has_failed = results
@@ -3335,5 +3877,243 @@ pub async fn reject_playbook_run(
     Ok(Json(json!({
         "id": run_id, "playbook_id": playbook_id, "incident_id": incident_id,
         "status": "rejected", "results": results_value
+    })))
+}
+
+pub async fn rollback_playbook_run(
+    Path(run_id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Value>> {
+    if !tenant.can_approve_proposals() {
+        return Err(AppError::forbidden("se requiere permiso proposals.approve"));
+    }
+    let claimed: Option<(Option<String>, Option<String>, Value)> = sqlx::query_as(
+        "UPDATE playbook_runs
+         SET status = 'rolling_back'
+         WHERE id = $1 AND company_id = $2
+           AND status IN ('completed', 'failed', 'rejected')
+         RETURNING playbook_id, incident_id, results",
+    )
+    .bind(&run_id)
+    .bind(&tenant.company_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((playbook_id, incident_id, results_value)) = claimed else {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM playbook_runs WHERE id = $1 AND company_id = $2)",
+        )
+        .bind(&run_id)
+        .bind(&tenant.company_id)
+        .fetch_one(&state.pool)
+        .await?;
+        if !exists {
+            return Err(AppError::not_found("ejecución de playbook no encontrada"));
+        }
+        return Err(AppError::bad_request(
+            "solo se puede revertir una ejecución completada, fallida, rechazada o ya revertida",
+        ));
+    };
+    let results = results_value.as_array().cloned().unwrap_or_default();
+    let mut rollback_results: Vec<Value> = Vec::new();
+    for item in &results {
+        if item.get("status").and_then(Value::as_str) != Some("completed") {
+            continue;
+        }
+        let index = item.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let action = item.get("action").and_then(Value::as_str).unwrap_or("");
+        let result = item.get("result").cloned().unwrap_or_else(|| json!({}));
+        let args = item.get("args").cloned().unwrap_or_else(|| json!({}));
+        match action {
+            "isolate_asset" | "restore_network" => {
+                let Some(asset_id) = result.get("asset_id").and_then(Value::as_str) else {
+                    rollback_results.push(json!({
+                        "index": index, "action": action, "status": "skipped",
+                        "reason": "resultado sin asset_id"
+                    }));
+                    continue;
+                };
+                let inverse = if action == "isolate_asset" {
+                    "restore_network"
+                } else {
+                    "isolate_asset"
+                };
+                let inverse_step = json!({"action": inverse, "args": {"asset_id": asset_id}});
+                let outcome = execute_playbook_step(
+                    &state,
+                    &tenant.company_id,
+                    incident_id.as_deref(),
+                    &inverse_step,
+                )
+                .await;
+                rollback_results.push(match outcome {
+                    Ok(detail) => json!({
+                        "index": index, "action": action, "rollback_action": inverse,
+                        "status": "completed", "result": detail
+                    }),
+                    Err(err) => json!({
+                        "index": index, "action": action, "rollback_action": inverse,
+                        "status": "failed", "error": err.to_string()
+                    }),
+                });
+            }
+            "block_ip" => {
+                let ip = result
+                    .get("ip")
+                    .and_then(Value::as_str)
+                    .or_else(|| args.get("ip").and_then(Value::as_str))
+                    .unwrap_or("");
+                if ip.is_empty() {
+                    rollback_results.push(json!({
+                        "index": index, "action": action, "status": "skipped",
+                        "reason": "sin IP en el resultado"
+                    }));
+                    continue;
+                }
+                let affected = sqlx::query(
+                    "UPDATE blocked_entities SET active = FALSE
+                     WHERE kind = 'ip' AND value = $1 AND active = TRUE
+                       AND (company_id = $2 OR company_id IS NULL)",
+                )
+                .bind(ip)
+                .bind(&tenant.company_id)
+                .execute(&state.pool)
+                .await?
+                .rows_affected();
+                rollback_results.push(json!({
+                    "index": index, "action": action, "rollback_action": "unblock_ip",
+                    "status": "completed", "result": {"ip": ip, "unblocked": affected > 0},
+                    "affected": affected
+                }));
+            }
+            "command" => {
+                let command_type = result
+                    .get("command_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let asset_id = result
+                    .get("asset_id")
+                    .and_then(Value::as_str)
+                    .or_else(|| args.get("asset_id").and_then(Value::as_str))
+                    .unwrap_or("");
+                let inverse = match command_type {
+                    "isolate_network" => Some("restore_network"),
+                    "restore_network" => Some("isolate_network"),
+                    _ => None,
+                };
+                let Some(inverse) = inverse else {
+                    rollback_results.push(json!({
+                        "index": index, "action": action,
+                        "status": "skipped", "reason": "comando no reversible"
+                    }));
+                    continue;
+                };
+                if asset_id.is_empty() {
+                    rollback_results.push(json!({
+                        "index": index, "action": action, "status": "skipped",
+                        "reason": "sin asset_id"
+                    }));
+                    continue;
+                }
+                let inverse_step = json!({"action": "command", "args": {
+                    "asset_id": asset_id, "command_type": inverse
+                }});
+                let outcome = execute_playbook_step(
+                    &state,
+                    &tenant.company_id,
+                    incident_id.as_deref(),
+                    &inverse_step,
+                )
+                .await;
+                rollback_results.push(match outcome {
+                    Ok(detail) => json!({
+                        "index": index, "action": action, "rollback_action": inverse,
+                        "status": "completed", "result": detail
+                    }),
+                    Err(err) => json!({
+                        "index": index, "action": action, "rollback_action": inverse,
+                        "status": "failed", "error": err.to_string()
+                    }),
+                });
+            }
+            "tag_incident" => {
+                let tags_added: Vec<String> = result
+                    .get("tags_added")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if incident_id.is_none() || tags_added.is_empty() {
+                    rollback_results.push(json!({
+                        "index": index, "action": action, "status": "skipped",
+                        "reason": "sin etiquetas o incidente"
+                    }));
+                    continue;
+                }
+                sqlx::query(
+                    "UPDATE incidents
+                     SET tags = COALESCE((SELECT array_agg(DISTINCT tag)
+                                          FROM unnest(tags) AS tag
+                                          WHERE tag <> ALL($2::text[])), '{}'),
+                         updated_at = NOW()
+                     WHERE id = $1 AND company_id = $3",
+                )
+                .bind(incident_id.as_deref().unwrap_or(""))
+                .bind(&tags_added)
+                .bind(&tenant.company_id)
+                .execute(&state.pool)
+                .await?;
+                rollback_results.push(json!({
+                    "index": index, "action": action, "rollback_action": "remove_tags",
+                    "status": "completed", "result": {"removed_tags": tags_added}
+                }));
+            }
+            _ => {
+                rollback_results.push(json!({
+                    "index": index, "action": action, "status": "skipped",
+                    "reason": "acción no reversible"
+                }));
+            }
+        }
+    }
+    let rollback_value = Value::Array(rollback_results);
+    let rolled_back_at = Utc::now();
+    sqlx::query(
+        "UPDATE playbook_runs
+         SET status = 'rolled_back', rollback_results = $1, rolled_back_at = NOW()
+         WHERE id = $2 AND company_id = $3",
+    )
+    .bind(&rollback_value)
+    .bind(&run_id)
+    .bind(&tenant.company_id)
+    .execute(&state.pool)
+    .await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "playbook.run_rolled_back",
+        "playbook_run",
+        &run_id,
+        json!({"playbook_id": playbook_id, "rollback": rollback_value}),
+    )
+    .await;
+    crate::services::outbound::dispatch_event(
+        &state,
+        &tenant.company_id,
+        "playbook.rolled_back",
+        json!({"run_id": run_id, "playbook_id": playbook_id, "incident_id": incident_id,
+               "rollback_results": rollback_value}),
+    )
+    .await;
+    Ok(Json(json!({
+        "id": run_id, "playbook_id": playbook_id, "incident_id": incident_id,
+        "status": "rolled_back", "results": results_value,
+        "rollback_results": rollback_value, "rolled_back_at": rolled_back_at
     })))
 }

@@ -5,6 +5,10 @@ use super::secops_advanced::{
     record_discovered_asset, run_matching_playbooks, sha256_hex, sign_evidence, upsert_hardening,
     with_discovery_source, DiscoveryInput, MetricInput,
 };
+use super::secops_sigma::{
+    correlation_matches, evaluate_rule, parse_correlation_spec, parse_rule_spec,
+    SigmaCorrelationSpec,
+};
 use crate::{
     auth::TenantContext,
     error::{AppError, AppResult},
@@ -20,6 +24,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub(crate) fn short_id(prefix: &str) -> String {
@@ -645,7 +650,7 @@ pub(crate) async fn create_soc_incident(
     Ok(incident_id)
 }
 
-fn event_field(event: &TelemetryInput, field: &str) -> String {
+pub(crate) fn event_field(event: &TelemetryInput, field: &str) -> String {
     match field {
         "event_type" => event.event_type.clone(),
         "process_name" => event.process_name.clone(),
@@ -667,7 +672,7 @@ fn event_field(event: &TelemetryInput, field: &str) -> String {
     }
 }
 
-fn rule_matches(operator: &str, actual: &str, expected: &str) -> bool {
+pub(crate) fn rule_matches(operator: &str, actual: &str, expected: &str) -> bool {
     match operator {
         "equals" => actual.eq_ignore_ascii_case(expected),
         "prefix" => actual.to_lowercase().starts_with(&expected.to_lowercase()),
@@ -733,15 +738,77 @@ pub async fn ingest_telemetry(
         String,
         String,
         String,
+        Option<Value>,
     )> = sqlx::query_as(
-        "SELECT id, name, event_type, field, operator, value, severity, mitre
+        "SELECT id, name, event_type, field, operator, value, severity, mitre, sigma
          FROM detection_rules WHERE company_id = $1 AND enabled = TRUE",
     )
     .bind(company_id)
     .fetch_all(&state.pool)
     .await?;
     let asset_label = event_asset.unwrap_or("sin-activo");
-    for (_rule_id, name, filter_type, field, operator, expected, severity, mitre) in rules {
+    let source_ip = if input.source_ip.trim().is_empty() {
+        None
+    } else {
+        Some(input.source_ip.trim())
+    };
+    let mut base_specs: HashMap<String, super::secops_sigma::SigmaRuleSpec> = HashMap::new();
+    let mut correlations: Vec<(String, String, String, SigmaCorrelationSpec)> = Vec::new();
+    let mut matched_rule_ids: HashSet<String> = HashSet::new();
+    for (rule_id, name, filter_type, field, operator, expected, severity, mitre, sigma) in rules {
+        if let Some(sigma_value) = sigma.as_ref() {
+            if let Some(correlation) = parse_correlation_spec(sigma_value) {
+                correlations.push((rule_id, name, severity, correlation));
+                continue;
+            }
+            if let Some(spec) = parse_rule_spec(sigma_value) {
+                let matched = evaluate_rule(&spec, &input);
+                base_specs.insert(rule_id.clone(), spec);
+                if !matched {
+                    continue;
+                }
+                matched_rule_ids.insert(rule_id);
+                let mut tags = vec!["deteccion".to_string()];
+                if !mitre.trim().is_empty() {
+                    tags.push(mitre.trim().to_lowercase().replace('.', "_"));
+                }
+                let title = format!("[DETECCIÓN] {name}");
+                let summary = format!(
+                    "Regla Sigma compuesta '{name}' coincidió en activo {asset_label} (event_type={event_type})."
+                );
+                let evidence = serde_json::to_string(&json!({
+                    "rule": name, "mitre": mitre, "asset_id": event_asset,
+                    "event_id": event_id, "event_type": event_type,
+                    "sigma": true,
+                    "process_name": input.process_name,
+                    "command_line": input.command_line,
+                    "user_name": input.user_name,
+                    "source_ip": input.source_ip,
+                    "raw": input.raw
+                }))
+                .unwrap_or_default();
+                let incident_id = create_soc_incident(
+                    state,
+                    company_id,
+                    &title,
+                    &summary,
+                    &severity,
+                    tags,
+                    "deteccion",
+                    "Coincidencia de regla Sigma compuesta",
+                    &evidence,
+                    "ataque_confirmado",
+                    0.9,
+                    &format!("Regla Sigma {name}"),
+                    source_ip,
+                    event_asset,
+                    true,
+                )
+                .await?;
+                incident_ids.push(incident_id);
+                continue;
+            }
+        }
         if !filter_type.is_empty() && !filter_type.eq_ignore_ascii_case(event_type) {
             continue;
         }
@@ -749,6 +816,7 @@ pub async fn ingest_telemetry(
         if !rule_matches(&operator, &actual, &expected) {
             continue;
         }
+        matched_rule_ids.insert(rule_id);
         let mut tags = vec!["deteccion".to_string()];
         if !mitre.trim().is_empty() {
             tags.push(mitre.trim().to_lowercase().replace('.', "_"));
@@ -775,16 +843,140 @@ pub async fn ingest_telemetry(
             "ataque_confirmado",
             0.9,
             &format!("Regla {name}: {field} {operator} {expected}"),
-            if input.source_ip.trim().is_empty() {
-                None
-            } else {
-                Some(input.source_ip.trim())
-            },
+            source_ip,
             event_asset,
             true,
         )
         .await?;
         incident_ids.push(incident_id);
+    }
+
+    if !correlations.is_empty() {
+        let triggered: Vec<&(String, String, String, SigmaCorrelationSpec)> = correlations
+            .iter()
+            .filter(|(_, _, _, spec)| {
+                spec.rule_ids
+                    .iter()
+                    .any(|rule_id| matched_rule_ids.contains(rule_id))
+            })
+            .collect();
+        if !triggered.is_empty() {
+            let max_span = triggered
+                .iter()
+                .map(|(_, _, _, spec)| spec.timespan_seconds)
+                .max()
+                .unwrap_or(300)
+                .clamp(30, 604_800);
+            let rows: Vec<(
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                Value,
+                DateTime<Utc>,
+            )> = sqlx::query_as(
+                "SELECT event_type, process_name, command_line, source_ip, dest_ip,
+                        file_hash, file_path, user_name, severity, raw, created_at
+                 FROM telemetry_events
+                 WHERE company_id = $1
+                   AND created_at >= NOW() - ($2 * INTERVAL '1 second')
+                 ORDER BY created_at ASC, id ASC LIMIT 5000",
+            )
+            .bind(company_id)
+            .bind(max_span)
+            .fetch_all(&state.pool)
+            .await?;
+            let recent: Vec<(DateTime<Utc>, TelemetryInput)> = rows
+                .into_iter()
+                .map(
+                    |(
+                        event_type,
+                        process_name,
+                        command_line,
+                        source_ip,
+                        dest_ip,
+                        file_hash,
+                        file_path,
+                        user_name,
+                        severity,
+                        raw,
+                        created_at,
+                    )| {
+                        (
+                            created_at,
+                            TelemetryInput {
+                                asset_id: None,
+                                event_type,
+                                process_name,
+                                command_line,
+                                source_ip,
+                                dest_ip,
+                                file_hash,
+                                file_path,
+                                user_name,
+                                severity,
+                                raw,
+                            },
+                        )
+                    },
+                )
+                .collect();
+            for (_, name, severity, spec) in triggered {
+                if !correlation_matches(spec, &base_specs, &input, &recent) {
+                    continue;
+                }
+                let title = format!("[CORRELACIÓN] {name}");
+                let summary = format!(
+                    "Correlación Sigma '{}' ({}) activada en activo {asset_label} (umbral {} {}).",
+                    name, spec.correlation_type, spec.condition_op, spec.threshold
+                );
+                let evidence = serde_json::to_string(&json!({
+                    "correlation": name,
+                    "type": spec.correlation_type,
+                    "group_by": spec.group_by,
+                    "timespan_seconds": spec.timespan_seconds,
+                    "threshold": spec.threshold,
+                    "condition_op": spec.condition_op,
+                    "rules": spec.rule_ids,
+                    "asset_id": event_asset,
+                    "event_id": event_id,
+                    "trigger_event": {
+                        "event_type": event_type,
+                        "process_name": input.process_name,
+                        "user_name": input.user_name,
+                        "source_ip": input.source_ip
+                    }
+                }))
+                .unwrap_or_default();
+                let incident_id = create_soc_incident(
+                    state,
+                    company_id,
+                    &title,
+                    &summary,
+                    severity,
+                    vec!["deteccion".to_string(), "correlacion".to_string()],
+                    "correlacion",
+                    "Correlación multi-evento Sigma",
+                    &evidence,
+                    "ataque_confirmado",
+                    0.85,
+                    &format!(
+                        "Correlación Sigma {name}: {} ({} {})",
+                        spec.correlation_type, spec.condition_op, spec.threshold
+                    ),
+                    source_ip,
+                    event_asset,
+                    true,
+                )
+                .await?;
+                incident_ids.push(incident_id);
+            }
+        }
     }
 
     let indicators: Vec<(String, String, String)> = sqlx::query_as(
@@ -1309,9 +1501,10 @@ pub async fn list_detection_rules(
         String,
         String,
         bool,
+        Option<Value>,
         DateTime<Utc>,
     )> = sqlx::query_as(
-        "SELECT id, name, event_type, field, operator, value, severity, mitre, enabled, created_at
+        "SELECT id, name, event_type, field, operator, value, severity, mitre, enabled, sigma, created_at
              FROM detection_rules WHERE company_id = $1 ORDER BY created_at DESC",
     )
     .bind(&tenant.company_id)
@@ -1320,10 +1513,16 @@ pub async fn list_detection_rules(
     Ok(Json(
         rows.into_iter()
             .map(
-                |(id, name, et, field, op, value, sev, mitre, enabled, at)| {
+                |(id, name, et, field, op, value, sev, mitre, enabled, sigma, at)| {
+                    let sigma_kind = sigma
+                        .as_ref()
+                        .and_then(|value| value.get("kind"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("legacy");
                     json!({"id": id, "name": name, "event_type": et, "field": field,
                        "operator": op, "value": value, "severity": sev, "mitre": mitre,
-                       "enabled": enabled, "created_at": at})
+                       "enabled": enabled, "composite": sigma.is_some(),
+                       "sigma_kind": sigma_kind, "created_at": at})
                 },
             )
             .collect(),

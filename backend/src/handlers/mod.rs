@@ -30,6 +30,7 @@ pub mod search;
 pub mod secops;
 pub mod secops_advanced;
 pub mod secops_collectors;
+pub mod secops_sigma;
 pub mod security_api;
 pub mod sso;
 pub mod subscriptions;

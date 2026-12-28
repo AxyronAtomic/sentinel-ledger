@@ -525,7 +525,55 @@ pub async fn openapi_json() -> Json<Value> {
         "Eliminar binding NetFlow",
         true,
     );
+    add(
+        "/api/forensics/:id/custody/verify",
+        "get",
+        "Verificar cadena de custodia forense",
+        true,
+    );
+    add(
+        "/api/forensics/:id/seal",
+        "post",
+        "Sellar manifiesto forense (WORM/HMAC)",
+        true,
+    );
+    add(
+        "/api/forensics/:id/seals",
+        "get",
+        "Listar sellos forenses",
+        true,
+    );
     add("/api/ueba/anomalies", "get", "Anomalías UEBA", true);
+    add(
+        "/api/ueba/settings",
+        "get",
+        "Configuración UEBA por tenant",
+        true,
+    );
+    add(
+        "/api/ueba/settings",
+        "put",
+        "Actualizar sensibilidad UEBA",
+        true,
+    );
+    add(
+        "/api/ueba/suppressions",
+        "get",
+        "Listar supresiones UEBA",
+        true,
+    );
+    add(
+        "/api/ueba/suppressions",
+        "post",
+        "Crear supresión UEBA",
+        true,
+    );
+    add(
+        "/api/ueba/suppressions/:id",
+        "delete",
+        "Eliminar supresión UEBA",
+        true,
+    );
     add("/api/ueba/analyze", "post", "Generar incidentes UEBA", true);
     add("/api/playbooks", "get", "Listar playbooks SOAR", true);
     add("/api/playbooks", "post", "Crear playbook SOAR", true);
@@ -536,6 +584,12 @@ pub async fn openapi_json() -> Json<Value> {
         "/api/playbooks/runs",
         "get",
         "Listar ejecuciones de playbooks",
+        true,
+    );
+    add(
+        "/api/playbooks/runs/:id/rollback",
+        "post",
+        "Revertir acciones de una ejecución de playbook",
         true,
     );
     add(

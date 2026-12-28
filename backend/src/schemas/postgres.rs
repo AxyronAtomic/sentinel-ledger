@@ -65,6 +65,9 @@ pub const TABLES: &[&str] = &[
     "discovery_scans",
     "snmp_targets",
     "collector_bindings",
+    "forensic_seals",
+    "ueba_settings",
+    "ueba_suppressions",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];
