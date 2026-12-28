@@ -1059,29 +1059,577 @@ function setupSecurityAdminForms() {
 }
 
 
-async function loadSocPanel() {
-  const section = document.getElementById('soc-section');
-  if (!section) return;
-  section.hidden = false;
-  try {
-    const [overviewRes, assetsRes, hardeningRes] = await Promise.all([
-      auth.authFetch('/api/monitoring/overview'),
-      auth.authFetch('/api/assets'),
-      auth.authFetch('/api/hardening/overview')
-    ]);
-    if (overviewRes.ok) {
-      const o = await overviewRes.json();
-      document.getElementById('soc-overview').innerHTML =
-        '<p><strong>Activos:</strong> ' + o.assets_total + ' (online ' + o.assets_online +
-        ', offline ' + o.assets_offline + ', aislados ' + o.assets_isolated + ')</p>' +
-        '<p><strong>Telemetría 24h:</strong> ' + o.telemetry_24h +
-        ' · <strong>Controles fallidos:</strong> ' + o.controls_failed +
-        ' · <strong>Hardening fallido:</strong> ' + o.hardening_failed +
-        ' · <strong>Incidentes abiertos:</strong> ' + o.open_incidents + '</p>' +
-        '<p><strong>Monitores:</strong> ' + ((o.monitors || []).map(function (m) {
-          return auth.escapeHtml(m.name + ': ' + m.status);
-        }).join(', ') || 'ninguno') + '</p>';
+let socActionsReady = false;
+
+function socMessage(id, text, kind) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'small' + (kind ? ' ' + kind : '');
+}
+
+function setupSocActions() {
+  if (socActionsReady) return;
+  socActionsReady = true;
+
+  const remediate = document.getElementById('soc-remediate-all');
+  if (remediate) {
+    remediate.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/hardening/remediate', {
+          method: 'POST', body: JSON.stringify({})
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo solicitar la remediación.'));
+        const data = await res.json();
+        socMessage('soc-remediate-message', 'Comandos encolados: ' + (data.commands || []).length +
+          '. El agente los ejecutará en el siguiente check-in.', 'success');
+        await loadSocHardening();
+      } catch (error) {
+        socMessage('soc-remediate-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
+  const discoveryForm = document.getElementById('soc-discovery-form');
+  if (discoveryForm) {
+    discoveryForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const res = await auth.authFetch('/api/discovery/assets', {
+          method: 'POST',
+          body: JSON.stringify({
+            ip: document.getElementById('soc-discovery-ip').value.trim(),
+            hostname: document.getElementById('soc-discovery-hostname').value.trim(),
+            source: document.getElementById('soc-discovery-source').value
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo reportar el activo.'));
+        discoveryForm.reset();
+        socMessage('soc-discovery-message', 'Activo descubierto registrado.', 'success');
+        await loadSocDiscovery();
+      } catch (error) {
+        socMessage('soc-discovery-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
+  const huntForm = document.getElementById('soc-hunt-form');
+  if (huntForm) {
+    huntForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const processName = document.getElementById('soc-hunt-process').value.trim();
+        const query = {};
+        if (processName) query.process_name = processName;
+        const frequency = document.getElementById('soc-hunt-frequency').value;
+        const res = await auth.authFetch('/api/hunts/saved', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('soc-hunt-name').value.trim(),
+            hypothesis: document.getElementById('soc-hunt-hypothesis').value.trim(),
+            query: query,
+            schedule_frequency: frequency || null,
+            enabled: Boolean(frequency)
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo guardar la hipótesis.'));
+        huntForm.reset();
+        socMessage('soc-hunt-message', 'Hipótesis guardada.', 'success');
+        await loadSocHunts();
+      } catch (error) {
+        socMessage('soc-hunt-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
+  const feedForm = document.getElementById('soc-feed-form');
+  if (feedForm) {
+    feedForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const res = await auth.authFetch('/api/threat-intel/feeds', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('soc-feed-name').value.trim(),
+            feed_type: document.getElementById('soc-feed-type').value,
+            url: document.getElementById('soc-feed-url').value.trim()
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear el feed.'));
+        feedForm.reset();
+        socMessage('soc-feed-message', 'Feed creado.', 'success');
+        await loadSocFeeds();
+      } catch (error) {
+        socMessage('soc-feed-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
+  const playbookForm = document.getElementById('soc-playbook-form');
+  if (playbookForm) {
+    playbookForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const severity = document.getElementById('soc-playbook-severity').value;
+        const conditions = severity ? { severity: severity } : {};
+        let steps;
+        try {
+          steps = JSON.parse(document.getElementById('soc-playbook-steps').value);
+        } catch (_error) {
+          throw new Error('Los pasos deben ser JSON válido.');
+        }
+        const res = await auth.authFetch('/api/playbooks', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('soc-playbook-name').value.trim(),
+            trigger_event: document.getElementById('soc-playbook-trigger').value,
+            conditions: conditions,
+            steps: steps
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear el playbook.'));
+        socMessage('soc-playbook-message', 'Playbook creado.', 'success');
+        await loadSocPlaybooks();
+      } catch (error) {
+        socMessage('soc-playbook-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
+  const sigmaForm = document.getElementById('soc-sigma-form');
+  if (sigmaForm) {
+    sigmaForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const yaml = document.getElementById('soc-sigma-yaml').value;
+        const res = await auth.authFetch('/api/detection-rules/import-sigma', {
+          method: 'POST',
+          body: JSON.stringify({ sigma_yaml: yaml })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo importar la regla Sigma.'));
+        const data = await res.json();
+        socMessage('soc-sigma-message', 'Reglas importadas: ' + data.imported +
+          '. Nota: las condiciones AND/OR complejas de Sigma se expanden en reglas individuales.', 'success');
+      } catch (error) {
+        socMessage('soc-sigma-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
+  const uebaRefresh = document.getElementById('soc-ueba-refresh');
+  if (uebaRefresh) {
+    uebaRefresh.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/ueba/anomalies');
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron calcular anomalías.'));
+        const data = await res.json();
+        renderUeba(data);
+        socMessage('soc-ueba-message', 'Anomalías detectadas: ' + data.count + '.', 'success');
+      } catch (error) {
+        socMessage('soc-ueba-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+  const uebaIncidents = document.getElementById('soc-ueba-incidents');
+  if (uebaIncidents) {
+    uebaIncidents.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/ueba/analyze', { method: 'POST', body: '{}' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron crear incidentes UEBA.'));
+        const data = await res.json();
+        renderUeba(data);
+        socMessage('soc-ueba-message', 'Incidentes UEBA creados: ' + (data.incident_ids || []).length + '.', 'success');
+      } catch (error) {
+        socMessage('soc-ueba-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+}
+
+function renderUeba(data) {
+  const container = document.getElementById('soc-ueba-list');
+  if (!container) return;
+  const anomalies = data.anomalies || [];
+  container.innerHTML = anomalies.length
+    ? '<table><thead><tr><th>Tipo</th><th>Entidad</th><th>Severidad</th><th>Detalle</th></tr></thead><tbody>' +
+      anomalies.map(function (item) {
+        return '<tr><td>' + auth.escapeHtml(item.kind) + '</td><td>' + auth.escapeHtml(item.entity || '') +
+          '</td><td>' + auth.escapeHtml(item.severity || '') + '</td><td>' +
+          auth.escapeHtml(item.detail || '') + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin anomalías de comportamiento.</p>';
+}
+
+async function loadSocHardening() {
+  const container = document.getElementById('soc-hardening');
+  if (!container) return;
+  const res = await auth.authFetch('/api/hardening/overview');
+  if (!res.ok) return;
+  const h = await res.json();
+  container.innerHTML =
+    '<p><strong>Score de hardening:</strong> ' + Number(h.score_percent || 0).toFixed(1) + '% (' +
+    h.passed + ' OK / ' + h.failed + ' fallidos)</p>' +
+    ((h.findings || []).length
+      ? '<table><thead><tr><th>Host</th><th>Check</th><th>Estado</th><th>Recomendación</th><th>Acción</th></tr></thead><tbody>' +
+        h.findings.map(function (f) {
+          const action = f.status !== 'passed'
+            ? '<button type="button" class="secondary" data-remediate-finding="' + auth.escapeHtml(f.id) + '">Remediar</button>'
+            : '';
+          return '<tr><td>' + auth.escapeHtml(f.hostname) + '</td><td>' + auth.escapeHtml(f.check_name) + '</td><td>' +
+            auth.escapeHtml(f.status) + '</td><td>' + auth.escapeHtml(f.recommendation || '') + '</td><td>' + action + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin hallazgos.</p>');
+  container.querySelectorAll('[data-remediate-finding]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/hardening/remediate', {
+          method: 'POST', body: JSON.stringify({ finding_id: button.getAttribute('data-remediate-finding') })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo solicitar la remediación.'));
+        const data = await res.json();
+        socMessage('soc-remediate-message', 'Remediación encolada: ' + (data.commands || []).length + ' comando(s).',
+          'success');
+      } catch (error) {
+        socMessage('soc-remediate-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+}
+
+async function loadSocDiscovery() {
+  const list = document.getElementById('soc-discovery-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/discovery/assets');
+  if (!res.ok) return;
+  const assets = await res.json();
+  list.innerHTML = assets.length
+    ? '<table><thead><tr><th>IP</th><th>Hostname</th><th>Fuente</th><th>Último visto</th><th>Estado</th></tr></thead><tbody>' +
+      assets.map(function (item) {
+        const action = item.promoted_asset_id
+          ? 'Promovido'
+          : '<button type="button" class="secondary" data-promote-discovery="' + auth.escapeHtml(item.id) + '">Promover a activo</button>';
+        return '<tr><td>' + auth.escapeHtml(item.ip) + '</td><td>' + auth.escapeHtml(item.hostname || '') +
+          '</td><td>' + auth.escapeHtml(item.source) + '</td><td>' + auth.escapeHtml(auth.formatDate(item.last_seen)) +
+          '</td><td>' + action + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin activos descubiertos.</p>';
+  list.querySelectorAll('[data-promote-discovery]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/discovery/assets/' + encodeURIComponent(button.getAttribute('data-promote-discovery')) + '/promote', {
+          method: 'POST', body: '{}'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo promover el activo.'));
+        const data = await res.json();
+        socMessage('soc-discovery-message', 'Activo creado: ' + data.hostname +
+          '. Token de agente generado (se muestra solo ahora; configúralo en el host).', 'success');
+        await loadSocDiscovery();
+        await loadSocPanelOverview();
+      } catch (error) {
+        socMessage('soc-discovery-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  const metricsRes = await auth.authFetch('/api/metrics/samples?limit=10');
+  if (metricsRes.ok) {
+    const samples = await metricsRes.json();
+    const metrics = document.getElementById('soc-metrics-list');
+    metrics.innerHTML = samples.length
+      ? '<table><thead><tr><th>Fuente</th><th>Métrica</th><th>Valor</th><th>Fecha</th></tr></thead><tbody>' +
+        samples.map(function (sample) {
+          return '<tr><td>' + auth.escapeHtml(sample.source) + '</td><td>' + auth.escapeHtml(sample.metric_name) +
+            '</td><td>' + auth.escapeHtml(String(sample.value)) + '</td><td>' +
+            auth.escapeHtml(auth.formatDate(sample.created_at)) + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin métricas recientes.</p>';
+  }
+}
+
+async function loadSocHunts() {
+  const list = document.getElementById('soc-hunts-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/hunts/saved');
+  if (!res.ok) return;
+  const hunts = await res.json();
+  list.innerHTML = hunts.length
+    ? '<table><thead><tr><th>Nombre</th><th>Frecuencia</th><th>Activo</th><th>Último resultado</th><th>Acciones</th></tr></thead><tbody>' +
+      hunts.map(function (hunt) {
+        return '<tr><td>' + auth.escapeHtml(hunt.name) + '</td><td>' +
+          auth.escapeHtml(hunt.schedule_frequency || 'manual') + '</td><td>' + (hunt.enabled ? 'sí' : 'no') +
+          '</td><td>' + auth.escapeHtml(hunt.last_run_at ? auth.formatDate(hunt.last_run_at) : 'nunca') + '</td><td>' +
+          '<button type="button" class="secondary" data-run-hunt="' + auth.escapeHtml(hunt.id) + '">Ejecutar</button> ' +
+          (hunt.schedule_frequency
+            ? '<button type="button" class="secondary" data-toggle-hunt="' + auth.escapeHtml(hunt.id) + '" data-enabled="' +
+              (hunt.enabled ? 'false' : 'true') + '">' + (hunt.enabled ? 'Desactivar' : 'Activar') + '</button>'
+            : '') +
+          '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin hipótesis guardadas.</p>';
+  list.querySelectorAll('[data-run-hunt]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/hunts/saved/' + encodeURIComponent(button.getAttribute('data-run-hunt')) + '/run', {
+          method: 'POST', body: '{}'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo ejecutar la hipótesis.'));
+        const data = await res.json();
+        socMessage('soc-hunt-message', 'Eventos encontrados: ' + data.count +
+          (data.incident_id ? ' · incidente ' + data.incident_id : ''), 'success');
+        await loadSocHunts();
+      } catch (error) {
+        socMessage('soc-hunt-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  list.querySelectorAll('[data-toggle-hunt]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/hunts/saved/' + encodeURIComponent(button.getAttribute('data-toggle-hunt')), {
+          method: 'PATCH',
+          body: JSON.stringify({ enabled: button.getAttribute('data-enabled') === 'true' })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo actualizar la programación.'));
+        await loadSocHunts();
+      } catch (error) {
+        socMessage('soc-hunt-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+}
+
+async function loadSocFeeds() {
+  const list = document.getElementById('soc-feeds-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/threat-intel/feeds');
+  if (!res.ok) return;
+  const feeds = await res.json();
+  list.innerHTML = feeds.length
+    ? '<table><thead><tr><th>Nombre</th><th>Tipo</th><th>Estado</th><th>Última ejecución</th><th>Acciones</th></tr></thead><tbody>' +
+      feeds.map(function (feed) {
+        return '<tr><td>' + auth.escapeHtml(feed.name) + '</td><td>' + auth.escapeHtml(feed.feed_type) +
+          '</td><td>' + auth.escapeHtml(feed.last_status || 'pendiente') + (feed.last_error ? ': ' + auth.escapeHtml(feed.last_error) : '') +
+          '</td><td>' + auth.escapeHtml(feed.last_run_at ? auth.formatDate(feed.last_run_at) : 'nunca') + '</td><td>' +
+          '<button type="button" class="secondary" data-run-feed="' + auth.escapeHtml(feed.id) + '">Ejecutar</button> ' +
+          '<button type="button" class="secondary" data-delete-feed="' + auth.escapeHtml(feed.id) + '">Eliminar</button>' +
+          '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin feeds configurados.</p>';
+  list.querySelectorAll('[data-run-feed]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/threat-intel/feeds/' + encodeURIComponent(button.getAttribute('data-run-feed')) + '/run', {
+          method: 'POST', body: '{}'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo ejecutar el feed.'));
+        const data = await res.json();
+        socMessage('soc-feed-message', 'Indicadores importados: ' + data.imported + '.', 'success');
+        await loadSocFeeds();
+      } catch (error) {
+        socMessage('soc-feed-message', error.message || 'Error', 'error');
+        await loadSocFeeds();
+      }
+    };
+  });
+  list.querySelectorAll('[data-delete-feed]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/threat-intel/feeds/' + encodeURIComponent(button.getAttribute('data-delete-feed')), {
+          method: 'DELETE'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el feed.'));
+        await loadSocFeeds();
+      } catch (error) {
+        socMessage('soc-feed-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+}
+
+async function loadSocPlaybooks() {
+  const list = document.getElementById('soc-playbooks-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/playbooks');
+  if (!res.ok) return;
+  const playbooks = await res.json();
+  list.innerHTML = playbooks.length
+    ? '<table><thead><tr><th>Nombre</th><th>Disparador</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
+      playbooks.map(function (pb) {
+        const stepNames = (pb.steps || []).map(function (step) {
+          return step.requires_approval ? step.action + ' (aprobación)' : step.action;
+        }).join(', ');
+        return '<tr><td>' + auth.escapeHtml(pb.name) + '</td><td>' + auth.escapeHtml(pb.trigger_event) +
+          '</td><td>' + (pb.enabled ? 'activo' : 'inactivo') + '</td><td>' + auth.escapeHtml(stepNames) + '</td><td>' +
+          '<button type="button" class="secondary" data-run-playbook="' + auth.escapeHtml(pb.id) + '">Ejecutar ahora</button> ' +
+          '<button type="button" class="secondary" data-delete-playbook="' + auth.escapeHtml(pb.id) + '">Eliminar</button>' +
+          '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin playbooks.</p>';
+  list.querySelectorAll('[data-run-playbook]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/playbooks/' + encodeURIComponent(button.getAttribute('data-run-playbook')) + '/run', {
+          method: 'POST', body: '{}'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo ejecutar el playbook.'));
+        const data = await res.json();
+        socMessage('soc-playbook-message', 'Ejecución ' + data.id + ': ' + data.status + '.', 'success');
+        await loadSocPlaybookRuns();
+      } catch (error) {
+        socMessage('soc-playbook-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  list.querySelectorAll('[data-delete-playbook]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/playbooks/' + encodeURIComponent(button.getAttribute('data-delete-playbook')), {
+          method: 'DELETE'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el playbook.'));
+        await loadSocPlaybooks();
+      } catch (error) {
+        socMessage('soc-playbook-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  await loadSocPlaybookRuns();
+}
+
+async function loadSocPlaybookRuns() {
+  const list = document.getElementById('soc-playbook-runs');
+  if (!list) return;
+  const res = await auth.authFetch('/api/playbooks/runs');
+  if (!res.ok) return;
+  const runs = await res.json();
+  list.innerHTML = runs.length
+    ? '<table><thead><tr><th>Ejecución</th><th>Incidente</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
+      runs.map(function (run) {
+        const steps = (run.results || []).map(function (step) {
+          return step.action + ': ' + step.status;
+        }).join(', ');
+        const actions = run.status === 'awaiting_approval'
+          ? '<button type="button" data-approve-run="' + auth.escapeHtml(run.id) + '">Aprobar</button> ' +
+            '<button type="button" class="secondary" data-reject-run="' + auth.escapeHtml(run.id) + '">Rechazar</button>'
+          : '';
+        return '<tr><td>' + auth.escapeHtml(run.id) + '</td><td>' + auth.escapeHtml(run.incident_id || '') +
+          '</td><td>' + auth.escapeHtml(run.status) + '</td><td>' + auth.escapeHtml(steps) + '</td><td>' + actions + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin ejecuciones.</p>';
+  const act = async function (runId, action) {
+    try {
+      const res = await auth.authFetch('/api/playbooks/runs/' + encodeURIComponent(runId) + '/' + action, {
+        method: 'POST', body: '{}'
+      });
+      if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo actualizar la ejecución.'));
+      await loadSocPlaybookRuns();
+    } catch (error) {
+      socMessage('soc-playbook-message', error.message || 'Error', 'error');
     }
+  };
+  list.querySelectorAll('[data-approve-run]').forEach(function (button) {
+    button.onclick = function () { act(button.getAttribute('data-approve-run'), 'approve'); };
+  });
+  list.querySelectorAll('[data-reject-run]').forEach(function (button) {
+    button.onclick = function () { act(button.getAttribute('data-reject-run'), 'reject'); };
+  });
+}
+
+async function loadSocForensics() {
+  const list = document.getElementById('soc-forensics-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/forensics');
+  if (!res.ok) return;
+  const collections = await res.json();
+  list.innerHTML = collections.length
+    ? '<table><thead><tr><th>Recolección</th><th>Incidente</th><th>Estado</th><th>SHA-256</th><th>Acciones</th></tr></thead><tbody>' +
+      collections.map(function (item) {
+        const hash = item.artifacts_hash ? item.artifacts_hash.slice(0, 16) + '…' : 'pendiente';
+        const actions = item.status === 'completed'
+          ? '<button type="button" class="secondary" data-verify-forensic="' + auth.escapeHtml(item.id) + '">Verificar integridad</button> ' +
+            '<button type="button" class="secondary" data-custody-forensic="' + auth.escapeHtml(item.id) + '">Registrar acceso</button> ' +
+            '<button type="button" class="secondary" data-manifest-forensic="' + auth.escapeHtml(item.id) + '">Exportar manifiesto</button>'
+          : '';
+        return '<tr><td>' + auth.escapeHtml(item.id) + '</td><td>' + auth.escapeHtml(item.incident_id || '') +
+          '</td><td>' + auth.escapeHtml(item.status) + '</td><td>' + auth.escapeHtml(hash) + '</td><td>' + actions + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin recolecciones forenses.</p>';
+  list.querySelectorAll('[data-verify-forensic]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const id = button.getAttribute('data-verify-forensic');
+        const res = await auth.authFetch('/api/forensics/' + encodeURIComponent(id) + '/verify');
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo verificar la evidencia.'));
+        const data = await res.json();
+        socMessage('soc-forensics-message', data.intact
+          ? 'Evidencia íntegra: hash SHA-256 y firma HMAC válidos.'
+          : 'ALERTA: la evidencia no supera la verificación de integridad.', data.intact ? 'success' : 'error');
+        await loadSocForensics();
+      } catch (error) {
+        socMessage('soc-forensics-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  list.querySelectorAll('[data-custody-forensic]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const id = button.getAttribute('data-custody-forensic');
+        const res = await auth.authFetch('/api/forensics/' + encodeURIComponent(id) + '/custody', {
+          method: 'POST', body: JSON.stringify({ action: 'accessed', details: { source: 'portal' } })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo registrar el acceso.'));
+        socMessage('soc-forensics-message', 'Evento de cadena de custodia registrado.', 'success');
+      } catch (error) {
+        socMessage('soc-forensics-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  list.querySelectorAll('[data-manifest-forensic]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const id = button.getAttribute('data-manifest-forensic');
+        const res = await auth.authFetch('/api/forensics/' + encodeURIComponent(id) + '/manifest');
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo exportar el manifiesto.'));
+        const data = await res.json();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'forensic-manifest-' + id + '.json';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        socMessage('soc-forensics-message', 'Manifiesto exportado con hash y firma.', 'success');
+        await loadSocForensics();
+      } catch (error) {
+        socMessage('soc-forensics-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+}
+
+async function loadSocPanelOverview() {
+  const res = await auth.authFetch('/api/monitoring/overview');
+  if (!res.ok) return;
+  const o = await res.json();
+  document.getElementById('soc-overview').innerHTML =
+    '<p><strong>Activos:</strong> ' + o.assets_total + ' (online ' + o.assets_online +
+    ', offline ' + o.assets_offline + ', aislados ' + o.assets_isolated + ')</p>' +
+    '<p><strong>Telemetría 24h:</strong> ' + o.telemetry_24h +
+    ' · <strong>Controles fallidos:</strong> ' + o.controls_failed +
+    ' · <strong>Hardening fallido:</strong> ' + o.hardening_failed +
+    ' · <strong>Incidentes abiertos:</strong> ' + o.open_incidents +
+    ' · <strong>Activos descubiertos pendientes:</strong> ' + (o.discovered_pending || 0) +
+    ' · <strong>Muestras de métricas 24h:</strong> ' + (o.metric_samples_24h || 0) + '</p>' +
+    '<p><strong>Monitores:</strong> ' + ((o.monitors || []).map(function (m) {
+      return auth.escapeHtml(m.name + ': ' + m.status);
+    }).join(', ') || 'ninguno') + '</p>';
+}
+
+async function loadSocPanel() {
+  setupSocActions();
+  try {
+    const assetsRes = await auth.authFetch('/api/assets');
     if (assetsRes.ok) {
       const assets = await assetsRes.json();
       document.getElementById('soc-assets-list').innerHTML = assets.length
@@ -1093,18 +1641,20 @@ async function loadSocPanel() {
           }).join('') + '</tbody></table>'
         : '<p class="empty">Sin activos registrados.</p>';
     }
-    if (hardeningRes.ok) {
-      const h = await hardeningRes.json();
-      document.getElementById('soc-hardening').innerHTML =
-        '<p><strong>Score de hardening:</strong> ' + Number(h.score_percent || 0).toFixed(1) + '% (' +
-        h.passed + ' OK / ' + h.failed + ' fallidos)</p>' +
-        ((h.findings || []).length
-          ? '<table><thead><tr><th>Host</th><th>Check</th><th>Estado</th><th>Recomendación</th></tr></thead><tbody>' +
-            h.findings.map(function (f) {
-              return '<tr><td>' + auth.escapeHtml(f.hostname) + '</td><td>' + auth.escapeHtml(f.check_name) + '</td><td>' +
-                auth.escapeHtml(f.status) + '</td><td>' + auth.escapeHtml(f.recommendation || '') + '</td></tr>';
-            }).join('') + '</tbody></table>'
-          : '<p class="empty">Sin hallazgos.</p>');
-    }
   } catch (_error) {}
+  await Promise.allSettled([
+    loadSocPanelOverview(),
+    loadSocHardening(),
+    loadSocDiscovery(),
+    loadSocHunts(),
+    loadSocFeeds(),
+    loadSocPlaybooks(),
+    loadSocForensics(),
+    (async function () {
+      try {
+        const res = await auth.authFetch('/api/ueba/anomalies');
+        if (res.ok) renderUeba(await res.json());
+      } catch (_error) {}
+    })()
+  ]);
 }

@@ -1,0 +1,407 @@
+#!/usr/bin/env bash
+# Sentinel Ledger Agent - contrato HTTP de agente ligero para Linux.
+#
+# Variables:
+#   SENTINEL_URL              URL base del backend (por defecto http://127.0.0.1:3000)
+#   AGENT_TOKEN               Token de agente (agt_...) entregado al crear el activo
+#   SENTINEL_AGENT_INTERVAL   Segundos entre check-ins (por defecto 30)
+#   SENTINEL_AGENT_LIVE=1     Ejecuta acciones reales (firewall, aislamiento, kill).
+#                             Sin esto el agente funciona en modo simulación y reporta.
+#   SENTINEL_AGENT_STATE_DIR  Directorio de estado (por defecto /tmp/sentinel-agent)
+#   SENTINEL_SERVER_IP        IP del servidor Sentinel que se conserva al aislar
+#
+# Uso: AGENT_TOKEN=agt_... SENTINEL_URL=https://sentinel.example ./sentinel-agent.sh [--once]
+set -euo pipefail
+
+SENTINEL_URL="${SENTINEL_URL:-http://127.0.0.1:3000}"
+SENTINEL_URL="${SENTINEL_URL%/}"
+SENTINEL_AGENT_INTERVAL="${SENTINEL_AGENT_INTERVAL:-30}"
+SENTINEL_AGENT_LIVE="${SENTINEL_AGENT_LIVE:-0}"
+SENTINEL_AGENT_STATE_DIR="${SENTINEL_AGENT_STATE_DIR:-/tmp/sentinel-agent}"
+SENTINEL_SERVER_IP="${SENTINEL_SERVER_IP:-}"
+CHAIN="SENTINEL_ISOLATE"
+ONCE=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --once) ONCE=1 ;;
+    -h|--help)
+      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "Argumento desconocido: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ -z "${AGENT_TOKEN:-}" ]; then
+  echo "AGENT_TOKEN es obligatorio (token agt_... del activo)" >&2
+  exit 2
+fi
+
+mkdir -p "$SENTINEL_AGENT_STATE_DIR"
+LOG_FILE="$SENTINEL_AGENT_STATE_DIR/agent.log"
+
+log() {
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$LOG_FILE" >&2
+}
+
+json_escape() {
+  python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"
+}
+
+collect_state() {
+  python3 - <<'PY'
+import json, os, platform, shutil, socket, subprocess
+
+def run(cmd):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=8).stdout.strip()
+    except Exception:
+        return ""
+
+# Métricas básicas
+try:
+    load1 = float(open("/proc/loadavg").read().split()[0])
+    cpus = os.cpu_count() or 1
+    cpu = min(100.0, round(load1 / cpus * 100.0, 2))
+except Exception:
+    cpu = 0.0
+
+mem_total = mem_available = 0
+try:
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemTotal:"):
+            mem_total = int(line.split()[1])
+        elif line.startswith("MemAvailable:"):
+            mem_available = int(line.split()[1])
+except Exception:
+    pass
+memory = round((1.0 - (mem_available / mem_total)) * 100.0, 2) if mem_total else 0.0
+
+try:
+    usage = shutil.disk_usage("/")
+    disk = round(usage.used / usage.total * 100.0, 2) if usage.total else 0.0
+except Exception:
+    disk = 0.0
+
+# IP de gestión (primera IPv4 no loopback)
+ip = ""
+try:
+    out = run("hostname -I")
+    ip = next((part for part in out.split() if "." in part and not part.startswith("127.")), "")
+except Exception:
+    pass
+if not ip:
+    ip = "127.0.0.1"
+
+controls = []
+hardening = []
+
+firewall_status = "disabled"
+firewall_name = "unknown"
+if shutil.which("ufw"):
+    firewall_name = "ufw"
+    status_out = run("ufw status 2>/dev/null").lower()
+    if "status: active" in status_out:
+        firewall_status = "enabled"
+elif shutil.which("firewall-cmd"):
+    firewall_name = "firewalld"
+    if "running" in run("firewall-cmd --state 2>/dev/null").lower():
+        firewall_status = "enabled"
+elif shutil.which("nft"):
+    firewall_name = "nftables"
+    if run("nft list ruleset 2>/dev/null"):
+        firewall_status = "enabled"
+controls.append({
+    "control_type": "firewall", "name": firewall_name, "status": firewall_status,
+    "version": run(f"{firewall_name} --version 2>/dev/null | head -n1")[:80],
+    "detail": "detectado por agente sentinel"
+})
+hardening.append({
+    "check_name": "firewall_enabled",
+    "status": "passed" if firewall_status == "enabled" else "failed",
+    "severity": "alta",
+    "detail": f"Firewall {firewall_name}: {firewall_status}",
+    "recommendation": "Activar firewall del host (ufw/firewalld/nftables)"
+})
+
+antivirus_status = "disabled"
+antivirus_name = "none"
+if shutil.which("clamdscan") or shutil.which("clamscan"):
+    antivirus_name = "clamav"
+    if "active" in run("systemctl is-active clamav-daemon 2>/dev/null || systemctl is-active clamd 2>/dev/null").lower():
+        antivirus_status = "active"
+elif shutil.which("freshclam"):
+    antivirus_name = "clamav"
+    antivirus_status = "ok"
+controls.append({
+    "control_type": "antivirus", "name": antivirus_name, "status": antivirus_status,
+    "version": run("clamscan --version 2>/dev/null | head -n1")[:80],
+    "detail": "detectado por agente sentinel"
+})
+hardening.append({
+    "check_name": "antivirus_active",
+    "status": "passed" if antivirus_status in ("active", "ok") else "failed",
+    "severity": "alta",
+    "detail": f"Antivirus {antivirus_name}: {antivirus_status}",
+    "recommendation": "Instalar y activar antivirus/EDR en el host"
+})
+
+edr_active = bool(shutil.which("wazuh-agent") or shutil.which("osqueryd") or shutil.which("falconctl"))
+controls.append({
+    "control_type": "edr", "name": "edr-agent", "status": "active" if edr_active else "disabled",
+    "detail": "wazuh/osquery/crowdstrike" if edr_active else "sin EDR detectado"
+})
+hardening.append({
+    "check_name": "edr_active",
+    "status": "passed" if edr_active else "failed",
+    "severity": "media",
+    "detail": f"EDR: {'activo' if edr_active else 'no detectado'}",
+    "recommendation": "Desplegar agente EDR compatible"
+})
+
+print(json.dumps({
+    "ip": ip,
+    "os": f"{platform.system()} {platform.release()}"[:120],
+    "metrics": {"cpu_percent": cpu, "memory_percent": memory, "disk_percent": disk},
+    "controls": controls,
+    "hardening": hardening,
+}))
+PY
+}
+
+run_isolate() {
+  if [ "$SENTINEL_AGENT_LIVE" != "1" ]; then
+    echo '{"simulated":true,"isolated":true}'
+    return 0
+  fi
+  command -v iptables >/dev/null 2>&1 || { echo '{"error":"iptables no disponible"}'; return 1; }
+  iptables -N "$CHAIN" 2>/dev/null || true
+  iptables -F "$CHAIN"
+  iptables -A "$CHAIN" -i lo -j ACCEPT
+  iptables -A "$CHAIN" -o lo -j ACCEPT
+  if [ -n "$SENTINEL_SERVER_IP" ]; then
+    iptables -A "$CHAIN" -d "$SENTINEL_SERVER_IP" -j ACCEPT
+    iptables -A "$CHAIN" -s "$SENTINEL_SERVER_IP" -j ACCEPT
+  fi
+  iptables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  iptables -A "$CHAIN" -j DROP
+  iptables -C INPUT -j "$CHAIN" 2>/dev/null || iptables -I INPUT 1 -j "$CHAIN"
+  iptables -C OUTPUT -j "$CHAIN" 2>/dev/null || iptables -I OUTPUT 1 -j "$CHAIN"
+  echo '{"applied":true,"isolated":true,"chain":"'"$CHAIN"'"}'
+}
+
+run_restore() {
+  if [ "$SENTINEL_AGENT_LIVE" != "1" ]; then
+    echo '{"simulated":true,"isolated":false}'
+    return 0
+  fi
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -D INPUT -j "$CHAIN" 2>/dev/null || true
+    iptables -D OUTPUT -j "$CHAIN" 2>/dev/null || true
+    iptables -F "$CHAIN" 2>/dev/null || true
+    iptables -X "$CHAIN" 2>/dev/null || true
+  fi
+  echo '{"applied":true,"isolated":false}'
+}
+
+run_enable_firewall() {
+  if [ "$SENTINEL_AGENT_LIVE" != "1" ]; then
+    echo '{"simulated":true,"status":"enabled"}'
+    return 0
+  fi
+  if command -v ufw >/dev/null 2>&1; then
+    ufw --force enable
+    ufw reload || true
+    echo '{"applied":true,"status":"enabled","tool":"ufw"}'
+    return 0
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1; then
+    systemctl enable --now firewalld
+    echo '{"applied":true,"status":"enabled","tool":"firewalld"}'
+    return 0
+  fi
+  echo '{"error":"no se encontró ufw ni firewalld"}'
+  return 1
+}
+
+run_update_antivirus() {
+  if [ "$SENTINEL_AGENT_LIVE" != "1" ]; then
+    echo '{"simulated":true,"status":"active"}'
+    return 0
+  fi
+  if command -v freshclam >/dev/null 2>&1; then
+    freshclam
+    echo '{"applied":true,"status":"active","tool":"clamav"}'
+    return 0
+  fi
+  echo '{"error":"no se encontró freshclam/clamav"}'
+  return 1
+}
+
+run_scan_vulnerabilities() {
+  local upgradable=0
+  if command -v apt-get >/dev/null 2>&1; then
+    upgradable=$(apt list --upgradable 2>/dev/null | grep -c 'upgradable from' || true)
+  elif command -v dnf >/dev/null 2>&1; then
+    upgradable=$(dnf check-update -q 2>/dev/null | grep -c '^[a-zA-Z0-9]' || true)
+  fi
+  printf '{"upgradable_packages":%s,"live":%s}\n' "$upgradable" "$([ "$SENTINEL_AGENT_LIVE" = "1" ] && echo true || echo false)"
+}
+
+run_collect_forensics() {
+  python3 - <<'PY'
+import json, subprocess, datetime
+
+def run(cmd):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15).stdout.splitlines()[:400]
+    except Exception:
+        return []
+
+artifacts = [
+    {"type": "process_list", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("ps auxww")},
+    {"type": "network_connections", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null")},
+    {"type": "logged_users", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("who; last -n 20")},
+    {"type": "open_files", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("lsof -nP 2>/dev/null | head -n 200")},
+    {"type": "tmp_entries", "collected_at": datetime.datetime.utcnow().isoformat() + "Z", "data": run("find /tmp -maxdepth 2 -type f -printf '%TY-%Tm-%TdT%TH:%TM %p\\n' 2>/dev/null | head -n 200")},
+]
+print(json.dumps({"artifacts": artifacts}))
+PY
+}
+
+run_kill_process() {
+  local args_json="$1"
+  local target
+  target=$(python3 -c 'import json,sys; a=json.loads(sys.argv[1] or "{}"); print(a.get("pid") or a.get("name") or "")' "$args_json")
+  if [ -z "$target" ]; then
+    echo '{"error":"args.pid o args.name requerido"}'
+    return 1
+  fi
+  if [ "$SENTINEL_AGENT_LIVE" != "1" ]; then
+    echo '{"simulated":true,"target":'"$(json_escape "$target")"'}'
+    return 0
+  fi
+  if [[ "$target" =~ ^[0-9]+$ ]]; then
+    kill -TERM "$target" 2>/dev/null || kill -KILL "$target" 2>/dev/null || true
+  else
+    pkill -f -- "$target" || true
+  fi
+  echo '{"applied":true,"target":'"$(json_escape "$target")"'}'
+}
+
+merge_state_into_result() {
+  local state_json="$1"
+  python3 -c '
+import json, sys
+state = json.loads(sys.argv[1])
+result = json.loads(sys.argv[2])
+result["controls"] = state.get("controls", [])
+result["hardening"] = state.get("hardening", [])
+print(json.dumps(result))
+' "$state_json" "${2:-{}}"
+}
+
+execute_and_ack() {
+  local command_json="$1"
+  local command_id command_type command_args output status result_payload
+  command_id=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$command_json")
+  command_type=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["command_type"])' "$command_json")
+  command_args=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]).get("args", {})))' "$command_json")
+  status="completed"
+  output="{}"
+  case "$command_type" in
+    isolate_network) output=$(run_isolate) || status="failed" ;;
+    restore_network) output=$(run_restore) || status="failed" ;;
+    enable_firewall) output=$(run_enable_firewall) || status="failed" ;;
+    update_antivirus) output=$(run_update_antivirus) || status="failed" ;;
+    scan_vulnerabilities) output=$(run_scan_vulnerabilities) || status="failed" ;;
+    collect_forensics) output=$(run_collect_forensics) || status="failed" ;;
+    kill_process) output=$(run_kill_process "$command_args") || status="failed" ;;
+    run_hardening)
+      local state_json
+      state_json=$(collect_state)
+      output=$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(json.dumps({"controls":s["controls"],"hardening":s["hardening"]}))' "$state_json")
+      ;;
+    *)
+      output='{"error":"comando no soportado por el agente"}'
+      status="failed"
+      ;;
+  esac
+  # Si el comando modificó firewall/antivirus, refrescamos controles y hardening.
+  case "$command_type" in
+    enable_firewall|update_antivirus)
+      if [ "$status" = "completed" ]; then
+        local state_json
+        state_json=$(collect_state)
+        output=$(python3 -c '
+import json, sys
+result = json.loads(sys.argv[1])
+state = json.loads(sys.argv[2])
+result["controls"] = state.get("controls", [])
+result["hardening"] = state.get("hardening", [])
+print(json.dumps(result))
+' "$output" "$state_json")
+      fi
+      ;;
+  esac
+  if ! printf '%s' "$output" | python3 -c 'import json,sys; json.load(sys.stdin)' >/dev/null 2>&1; then
+    output=$(python3 -c 'import json,sys; print(json.dumps({"output": sys.argv[1], "controls": [], "hardening": []}))' "$output")
+  fi
+  result_payload=$(python3 -c 'import json,sys; print(json.dumps({"status": sys.argv[1], "result": json.loads(sys.argv[2])}))' "$status" "$output")
+  log "comando $command_type ($command_id) -> $status"
+  curl -fsS -X POST "$SENTINEL_URL/api/agents/commands/$command_id/ack" \
+    -H "Authorization: Bearer $AGENT_TOKEN" \
+    -H "Content-Type: application/json" \
+    --data "$result_payload" >/dev/null
+}
+
+checkin_once() {
+  local state_json payload response
+  state_json=$(collect_state)
+  payload=$(python3 -c '
+import json, sys
+state = json.loads(sys.argv[1])
+payload = {
+  "ip": state.get("ip", ""),
+  "os": state.get("os", ""),
+  "metrics": state.get("metrics", {}),
+  "controls": state.get("controls", []),
+  "hardening": state.get("hardening", []),
+}
+print(json.dumps(payload))
+' "$state_json")
+  response=$(curl -fsS -X POST "$SENTINEL_URL/api/agents/checkin" \
+    -H "Authorization: Bearer $AGENT_TOKEN" \
+    -H "Content-Type: application/json" \
+    --data "$payload")
+  local isolated
+  isolated=$(python3 -c 'import json,sys; print("true" if json.loads(sys.stdin.read()).get("isolated") else "false")' <<<"$response")
+  log "check-in ok (isolated=$isolated)"
+  local commands
+  commands=$(python3 -c '
+import json, sys
+data = json.loads(sys.stdin.read())
+for command in data.get("commands", []):
+    print(json.dumps(command))
+' <<<"$response")
+  local command_json
+  while IFS= read -r command_json; do
+    [ -z "$command_json" ] && continue
+    execute_and_ack "$command_json"
+  done <<<"$commands"
+}
+
+if [ "$ONCE" = "1" ]; then
+  checkin_once
+else
+  while true; do
+    if ! checkin_once; then
+      log "check-in falló; reintentando en ${SENTINEL_AGENT_INTERVAL}s"
+    fi
+    sleep "$SENTINEL_AGENT_INTERVAL"
+  done
+fi

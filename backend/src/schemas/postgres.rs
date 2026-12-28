@@ -56,6 +56,12 @@ pub const TABLES: &[&str] = &[
     "forensic_collections",
     "security_controls",
     "hardening_findings",
+    "forensic_custody_events",
+    "threat_intel_feeds",
+    "discovered_assets",
+    "metric_samples",
+    "playbooks",
+    "playbook_runs",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];

@@ -73,6 +73,15 @@ pub async fn process_jobs(state: &AppState, limit: i64) -> AppResult<usize> {
             "monitoring.run" => crate::handlers::secops::run_monitoring(state)
                 .await
                 .map(|_| ()),
+            "hunts.run" => crate::handlers::secops_advanced::run_due_hunts(state)
+                .await
+                .map(|_| ()),
+            "threat_intel.feeds" => crate::handlers::secops_advanced::run_intel_feeds(state)
+                .await
+                .map(|_| ()),
+            "ueba.analyze" => crate::handlers::secops_advanced::run_ueba_analysis(state)
+                .await
+                .map(|_| ()),
             other => Err(AppError::bad_request(format!(
                 "job_type desconocido: {other}"
             ))),

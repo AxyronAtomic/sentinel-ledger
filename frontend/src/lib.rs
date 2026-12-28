@@ -403,6 +403,136 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <div class="card">
   <h3>Hardening y protección</h3>
   <div id="soc-hardening">Cargando...</div>
+  <div class="actions">
+    <button type="button" id="soc-remediate-all" class="secondary">Solicitar remediación en activos con hallazgos</button>
+  </div>
+  <p id="soc-remediate-message" class="small" role="status"></p>
+</div>
+<div class="card">
+  <h3>Descubrimiento de activos y métricas</h3>
+  <form id="soc-discovery-form" class="form-spaced">
+    <label>IP
+      <input type="text" id="soc-discovery-ip" placeholder="10.0.0.15" required />
+    </label>
+    <label>Hostname
+      <input type="text" id="soc-discovery-hostname" placeholder="switch-norte" />
+    </label>
+    <label>Fuente
+      <select id="soc-discovery-source">
+        <option value="manual">Manual</option>
+        <option value="snmp">SNMP</option>
+        <option value="netflow">NetFlow</option>
+        <option value="agent">Agente</option>
+      </select>
+    </label>
+    <button type="submit">Reportar activo descubierto</button>
+  </form>
+  <p id="soc-discovery-message" class="small" role="status"></p>
+  <div id="soc-discovery-list">Cargando...</div>
+  <h4>Muestras de métricas recientes (SNMP/NetFlow/agente)</h4>
+  <div id="soc-metrics-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Hunting programado</h3>
+  <form id="soc-hunt-form" class="form-spaced">
+    <label>Nombre
+      <input type="text" id="soc-hunt-name" placeholder="Credential dumping" required />
+    </label>
+    <label>Hipótesis
+      <input type="text" id="soc-hunt-hypothesis" placeholder="Uso de mimikatz en estaciones" />
+    </label>
+    <label>Proceso observado (opcional)
+      <input type="text" id="soc-hunt-process" placeholder="mimikatz" />
+    </label>
+    <label>Frecuencia
+      <select id="soc-hunt-frequency">
+        <option value="">Manual</option>
+        <option value="daily">Diaria</option>
+        <option value="weekly">Semanal</option>
+        <option value="monthly">Mensual</option>
+      </select>
+    </label>
+    <button type="submit">Guardar hipótesis</button>
+  </form>
+  <p id="soc-hunt-message" class="small" role="status"></p>
+  <div id="soc-hunts-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Feeds de inteligencia (STIX/MISP/CSV)</h3>
+  <form id="soc-feed-form" class="form-spaced">
+    <label>Nombre
+      <input type="text" id="soc-feed-name" placeholder="Feeds C2" required />
+    </label>
+    <label>Tipo
+      <select id="soc-feed-type">
+        <option value="stix">STIX JSON</option>
+        <option value="misp">MISP JSON</option>
+        <option value="csv">CSV</option>
+      </select>
+    </label>
+    <label>URL del feed
+      <input type="url" id="soc-feed-url" placeholder="https://feeds.example/stix.json" required />
+    </label>
+    <button type="submit">Crear feed</button>
+  </form>
+  <p id="soc-feed-message" class="small" role="status"></p>
+  <div id="soc-feeds-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Playbooks SOAR y aprobaciones</h3>
+  <form id="soc-playbook-form" class="form-spaced">
+    <label>Nombre
+      <input type="text" id="soc-playbook-name" placeholder="Aislar activo comprometido" required />
+    </label>
+    <label>Disparador
+      <select id="soc-playbook-trigger">
+        <option value="ataque_confirmado">ataque_confirmado</option>
+        <option value="sospechoso">sospechoso</option>
+        <option value="any">any</option>
+        <option value="incident.created">incident.created</option>
+      </select>
+    </label>
+    <label>Severidad (vacío = cualquiera)
+      <select id="soc-playbook-severity">
+        <option value="">Cualquiera</option>
+        <option value="critica">crítica</option>
+        <option value="alta">alta</option>
+        <option value="media">media</option>
+        <option value="baja">baja</option>
+      </select>
+    </label>
+    <label>Pasos (JSON)
+      <textarea id="soc-playbook-steps" rows="4">[{"action":"tag_incident","args":{"tags":["revisar"]}}]</textarea>
+    </label>
+    <button type="submit">Crear playbook</button>
+  </form>
+  <p class="small">Acciones: <code>webhook</code>, <code>notify</code>, <code>tag_incident</code> (args.tags), <code>block_ip</code> (args.ip pública), <code>isolate_asset</code>/<code>restore_network</code>/<code>command</code> (args.asset_id, args.command_type). Las acciones destructivas requieren aprobación humana.</p>
+  <p id="soc-playbook-message" class="small" role="status"></p>
+  <div id="soc-playbooks-list">Cargando...</div>
+  <h4>Ejecuciones y aprobaciones pendientes</h4>
+  <div id="soc-playbook-runs">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Detección Sigma y UEBA</h3>
+  <form id="soc-sigma-form" class="form-spaced">
+    <label>Regla Sigma (YAML)
+      <textarea id="soc-sigma-yaml" rows="7" placeholder="title: PowerShell cifrado&#10;logsource:&#10;  category: process_creation&#10;detection:&#10;  selection:&#10;    CommandLine|contains: '-enc'&#10;  condition: selection&#10;level: high"></textarea>
+    </label>
+    <button type="submit">Importar regla Sigma</button>
+  </form>
+  <p id="soc-sigma-message" class="small" role="status"></p>
+  <div class="actions">
+    <button type="button" id="soc-ueba-refresh" class="secondary">Analizar anomalías UEBA</button>
+    <button type="button" id="soc-ueba-incidents" class="secondary">Crear incidentes UEBA</button>
+  </div>
+  <p id="soc-ueba-message" class="small" role="status"></p>
+  <div id="soc-ueba-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Forense y cadena de custodia</h3>
+  <p class="small">La recolección se solicita desde el detalle de un incidente. Aquí se verifica la integridad SHA-256 y firma HMAC, y se exporta el manifiesto firmado.</p>
+  <p id="soc-forensics-message" class="small" role="status"></p>
+  <div id="soc-forensics-list">Cargando...</div>
 </div>
 </div>
 <div id="security-admin-section" hidden>

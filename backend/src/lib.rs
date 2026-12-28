@@ -217,10 +217,6 @@ pub fn app(state: AppState) -> Router {
             get(secops::list_saved_hunts).post(secops::save_hunt),
         )
         .route(
-            "/api/hunts/saved/:id",
-            axum::routing::delete(secops::delete_saved_hunt),
-        )
-        .route(
             "/api/threat-intel/indicators",
             get(secops::list_indicators).post(secops::create_indicator),
         )
@@ -232,7 +228,90 @@ pub fn app(state: AppState) -> Router {
             "/api/incidents/:id/forensics",
             get(secops::list_forensics).post(secops::request_forensics),
         )
+        .route("/api/forensics", get(secops_advanced::list_forensics))
         .route("/api/forensics/:id", get(secops::get_forensics))
+        .route(
+            "/api/forensics/:id/custody",
+            get(secops_advanced::list_forensic_custody)
+                .post(secops_advanced::append_forensic_custody),
+        )
+        .route(
+            "/api/forensics/:id/verify",
+            get(secops_advanced::verify_forensics),
+        )
+        .route(
+            "/api/forensics/:id/manifest",
+            get(secops_advanced::forensic_manifest),
+        )
+        .route(
+            "/api/hunts/saved/:id",
+            axum::routing::patch(secops_advanced::update_saved_hunt)
+                .delete(secops::delete_saved_hunt),
+        )
+        .route(
+            "/api/hunts/saved/:id/run",
+            post(secops_advanced::run_saved_hunt_now),
+        )
+        .route(
+            "/api/threat-intel/feeds",
+            get(secops_advanced::list_feeds).post(secops_advanced::create_feed),
+        )
+        .route(
+            "/api/threat-intel/feeds/:id",
+            axum::routing::delete(secops_advanced::delete_feed),
+        )
+        .route(
+            "/api/threat-intel/feeds/:id/run",
+            post(secops_advanced::run_feed_now),
+        )
+        .route(
+            "/api/discovery/assets",
+            get(secops_advanced::list_discovered_assets)
+                .post(secops_advanced::create_discovered_asset),
+        )
+        .route(
+            "/api/discovery/assets/:id/promote",
+            post(secops_advanced::promote_discovered_asset),
+        )
+        .route(
+            "/api/metrics/samples",
+            get(secops_advanced::list_metrics).post(secops_advanced::ingest_metrics),
+        )
+        .route(
+            "/api/hardening/remediate",
+            post(secops_advanced::remediate_hardening),
+        )
+        .route(
+            "/api/detection-rules/import-sigma",
+            post(secops_advanced::import_sigma_rules),
+        )
+        .route("/api/ueba/anomalies", get(secops_advanced::ueba_anomalies))
+        .route("/api/ueba/analyze", post(secops_advanced::analyze_ueba))
+        .route(
+            "/api/playbooks",
+            get(secops_advanced::list_playbooks).post(secops_advanced::create_playbook),
+        )
+        .route(
+            "/api/playbooks/:id",
+            axum::routing::patch(secops_advanced::update_playbook)
+                .delete(secops_advanced::delete_playbook),
+        )
+        .route(
+            "/api/playbooks/:id/run",
+            post(secops_advanced::run_playbook),
+        )
+        .route(
+            "/api/playbooks/runs",
+            get(secops_advanced::list_playbook_runs),
+        )
+        .route(
+            "/api/playbooks/runs/:id/approve",
+            post(secops_advanced::approve_playbook_run),
+        )
+        .route(
+            "/api/playbooks/runs/:id/reject",
+            post(secops_advanced::reject_playbook_run),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security::subscription::require_active_access,

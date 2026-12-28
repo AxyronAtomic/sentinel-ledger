@@ -1,5 +1,10 @@
 #![allow(clippy::type_complexity)]
 
+use super::secops_advanced::{
+    frequency_seconds, insert_metric_sample, normalize_hunt_frequency, record_custody_event,
+    record_discovered_asset, run_matching_playbooks, sha256_hex, sign_evidence, upsert_hardening,
+    with_discovery_source, DiscoveryInput, MetricInput,
+};
 use crate::{
     auth::TenantContext,
     error::{AppError, AppResult},
@@ -17,7 +22,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-fn short_id(prefix: &str) -> String {
+pub(crate) fn short_id(prefix: &str) -> String {
     format!("{prefix}-{}", &Uuid::new_v4().simple().to_string()[..12])
 }
 
@@ -363,9 +368,16 @@ pub struct AgentCheckin {
     pub controls: Vec<ControlInput>,
     #[serde(default)]
     pub hardening: Vec<HardeningInput>,
+    #[serde(default)]
+    pub metric_samples: Vec<MetricInput>,
+    #[serde(default)]
+    pub discovered_assets: Vec<DiscoveryInput>,
 }
 
-async fn policy_settings(pool: &PgPool, company_id: &str) -> (bool, bool, bool, bool, bool) {
+pub(crate) async fn policy_settings(
+    pool: &PgPool,
+    company_id: &str,
+) -> (bool, bool, bool, bool, bool) {
     let row: Option<(String, bool, bool, bool, bool)> = sqlx::query_as(
         "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets, auto_revoke_keys
          FROM security_policies WHERE company_id = $1",
@@ -383,7 +395,7 @@ async fn policy_settings(pool: &PgPool, company_id: &str) -> (bool, bool, bool, 
     }
 }
 
-async fn block_ip_public(
+pub(crate) async fn block_ip_public(
     state: &AppState,
     company_id: Option<&str>,
     ip: &str,
@@ -418,7 +430,7 @@ async fn block_ip_public(
     .await;
 }
 
-async fn record_action(
+pub(crate) async fn record_action(
     pool: &PgPool,
     company_id: &str,
     incident_id: &str,
@@ -444,7 +456,7 @@ async fn record_action(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn create_soc_incident(
+pub(crate) async fn create_soc_incident(
     state: &AppState,
     company_id: &str,
     title: &str,
@@ -629,6 +641,7 @@ async fn create_soc_incident(
         )
         .await;
     }
+    let _ = run_matching_playbooks(state, company_id, Some(&incident_id), verdict, severity).await;
     Ok(incident_id)
 }
 
@@ -906,7 +919,7 @@ fn continue_check(_other: &str) -> (&'static str, &'static str) {
     ("", "")
 }
 
-async fn upsert_controls(
+pub(crate) async fn upsert_controls(
     pool: &PgPool,
     company_id: &str,
     asset_id: &str,
@@ -992,28 +1005,19 @@ pub async fn agent_checkin(
     if !payload.controls.is_empty() {
         upsert_controls(&state.pool, &company_id, &asset_id, &payload.controls).await?;
     }
-    for finding in payload.hardening {
-        if finding.check_name.trim().is_empty() {
-            continue;
+    upsert_hardening(&state.pool, &company_id, &asset_id, &payload.hardening).await?;
+    if !payload.metric_samples.is_empty() {
+        for sample in payload.metric_samples.into_iter().take(500) {
+            insert_metric_sample(&state.pool, &company_id, Some(&asset_id), "agent", sample)
+                .await?;
         }
-        sqlx::query(
-            "INSERT INTO hardening_findings
-                (id, company_id, asset_id, check_name, status, severity, detail, recommendation)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (asset_id, check_name) DO UPDATE
-             SET status = EXCLUDED.status, severity = EXCLUDED.severity,
-                 detail = EXCLUDED.detail, recommendation = EXCLUDED.recommendation,
-                 created_at = NOW()",
+    }
+    for discovered in payload.discovered_assets.into_iter().take(200) {
+        record_discovered_asset(
+            &state.pool,
+            &company_id,
+            with_discovery_source(&discovered, "agent"),
         )
-        .bind(short_id("HRD"))
-        .bind(&company_id)
-        .bind(&asset_id)
-        .bind(finding.check_name.trim())
-        .bind(finding.status.trim())
-        .bind(finding.severity.trim())
-        .bind(finding.detail.trim())
-        .bind(finding.recommendation.trim())
-        .execute(&state.pool)
         .await?;
     }
     let commands: Vec<(String, String, Value)> = sqlx::query_as(
@@ -1085,20 +1089,47 @@ pub async fn agent_ack_command(
                 .get("artifacts")
                 .cloned()
                 .unwrap_or_else(|| json!([]));
-            sqlx::query(
-                "UPDATE forensic_collections
-                 SET status = $1, artifacts = $2, completed_at = NOW()
-                 WHERE id = $3 AND company_id = $4",
-            )
-            .bind(if status == "completed" {
+            let status_value = if status == "completed" {
                 "completed"
             } else {
                 "failed"
-            })
-            .bind(artifacts)
+            };
+            let (hash, signature) = if status_value == "completed" {
+                let bytes = serde_json::to_vec(&artifacts).unwrap_or_default();
+                (
+                    Some(sha256_hex(&bytes)),
+                    Some(sign_evidence(&state.config.jwt_secret, &bytes)),
+                )
+            } else {
+                (None, None)
+            };
+            sqlx::query(
+                "UPDATE forensic_collections
+                 SET status = $1, artifacts = $2, artifacts_hash = $3, signature = $4,
+                     completed_at = NOW()
+                 WHERE id = $5 AND company_id = $6",
+            )
+            .bind(status_value)
+            .bind(&artifacts)
+            .bind(&hash)
+            .bind(&signature)
             .bind(forensics_id)
             .bind(&company_id)
             .execute(&state.pool)
+            .await?;
+            record_custody_event(
+                &state.pool,
+                forensics_id,
+                &company_id,
+                if status_value == "completed" {
+                    "collected"
+                } else {
+                    "collection_failed"
+                },
+                None,
+                json!({"asset_id": asset_id, "hash": hash, "signature": signature,
+                       "command_id": command_id}),
+            )
             .await?;
         }
     }
@@ -1114,6 +1145,31 @@ pub async fn agent_ack_command(
             .filter_map(|value| serde_json::from_value(value.clone()).ok())
             .collect();
         upsert_controls(&state.pool, &company_id, &asset_id, &parsed).await?;
+    }
+    if let Some(hardening) = payload.result.get("hardening").and_then(Value::as_array) {
+        let parsed: Vec<HardeningInput> = hardening
+            .iter()
+            .filter_map(|value| serde_json::from_value(value.clone()).ok())
+            .collect();
+        upsert_hardening(&state.pool, &company_id, &asset_id, &parsed).await?;
+    }
+    if let Some(metrics) = payload
+        .result
+        .get("metric_samples")
+        .and_then(Value::as_array)
+    {
+        for sample in metrics.iter().take(200) {
+            if let Ok(parsed) = serde_json::from_value::<MetricInput>(sample.clone()) {
+                let _ = insert_metric_sample(
+                    &state.pool,
+                    &company_id,
+                    Some(&asset_id),
+                    "agent",
+                    parsed,
+                )
+                .await;
+            }
+        }
     }
     crate::audit::record(
         &state.pool,
@@ -1659,6 +1715,18 @@ pub async fn monitoring_overview(
     .bind(&tenant.company_id)
     .fetch_one(&state.pool)
     .await?;
+    let discovered_pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM discovered_assets WHERE company_id = $1 AND promoted_asset_id IS NULL",
+    )
+    .bind(&tenant.company_id)
+    .fetch_one(&state.pool)
+    .await?;
+    let metric_samples_24h: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM metric_samples WHERE company_id = $1 AND created_at > NOW() - INTERVAL '24 hours'",
+    )
+    .bind(&tenant.company_id)
+    .fetch_one(&state.pool)
+    .await?;
     Ok(Json(json!({
         "assets_total": total_assets,
         "assets_online": online_assets,
@@ -1668,6 +1736,8 @@ pub async fn monitoring_overview(
         "controls_failed": controls_failed,
         "hardening_failed": hardening_failed,
         "open_incidents": open_incidents,
+        "discovered_pending": discovered_pending,
+        "metric_samples_24h": metric_samples_24h,
         "monitors": monitors.into_iter().map(|(name, status, url)| json!({"name": name, "status": status, "url": url})).collect::<Vec<_>>()
     })))
 }
@@ -1700,16 +1770,16 @@ pub async fn hardening_overview(
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
 ) -> AppResult<Json<Value>> {
-    let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
-        "SELECT f.asset_id, a.hostname, f.check_name, f.status, f.severity, f.recommendation
+    let rows: Vec<(String, String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT f.id, f.asset_id, a.hostname, f.check_name, f.status, f.severity, f.recommendation
          FROM hardening_findings f JOIN assets a ON a.id = f.asset_id
          WHERE f.company_id = $1 ORDER BY a.hostname, f.check_name",
     )
     .bind(&tenant.company_id)
     .fetch_all(&state.pool)
     .await?;
-    let passed = rows.iter().filter(|row| row.3 == "passed").count();
-    let failed = rows.iter().filter(|row| row.3 != "passed").count();
+    let passed = rows.iter().filter(|row| row.4 == "passed").count();
+    let failed = rows.iter().filter(|row| row.4 != "passed").count();
     let score = if passed + failed == 0 {
         100.0
     } else {
@@ -1719,14 +1789,14 @@ pub async fn hardening_overview(
         "score_percent": score,
         "passed": passed,
         "failed": failed,
-        "findings": rows.into_iter().map(|(asset_id, hostname, check, status, severity, recommendation)| {
-            json!({"asset_id": asset_id, "hostname": hostname, "check_name": check,
+        "findings": rows.into_iter().map(|(id, asset_id, hostname, check, status, severity, recommendation)| {
+            json!({"id": id, "asset_id": asset_id, "hostname": hostname, "check_name": check,
                    "status": status, "severity": severity, "recommendation": recommendation})
         }).collect::<Vec<_>>()
     })))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub struct HuntQuery {
     pub asset_id: Option<String>,
     pub event_type: Option<String>,
@@ -1744,7 +1814,7 @@ fn clean_filter(value: &Option<String>) -> Option<&str> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty())
 }
 
-async fn execute_hunt(
+pub(crate) async fn execute_hunt(
     state: &AppState,
     company_id: &str,
     query: &HuntQuery,
@@ -1836,6 +1906,12 @@ pub struct SaveHunt {
     #[serde(default)]
     pub hypothesis: String,
     pub query: Value,
+    #[serde(default)]
+    pub schedule_frequency: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub alert_on_results: Option<bool>,
 }
 
 pub async fn save_hunt(
@@ -1852,10 +1928,17 @@ pub async fn save_hunt(
     if name.is_empty() {
         return Err(AppError::bad_request("name obligatorio"));
     }
+    let frequency = normalize_hunt_frequency(payload.schedule_frequency.as_deref())?;
+    let enabled = payload.enabled.unwrap_or(true);
+    let alert_on_results = payload.alert_on_results.unwrap_or(true);
     let id = short_id("HUNT");
     let created_at: DateTime<Utc> = sqlx::query_scalar(
-        "INSERT INTO saved_hunts (id, company_id, name, hypothesis, query, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING created_at",
+        "INSERT INTO saved_hunts
+            (id, company_id, name, hypothesis, query, created_by, schedule_frequency,
+             enabled, next_run_at, alert_on_results)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+                 CASE WHEN $7::text IS NULL THEN NULL ELSE NOW() + $9 * INTERVAL '1 second' END, $10)
+         RETURNING created_at",
     )
     .bind(&id)
     .bind(&tenant.company_id)
@@ -1863,13 +1946,19 @@ pub async fn save_hunt(
     .bind(payload.hypothesis.trim())
     .bind(&payload.query)
     .bind(&tenant.user_id)
+    .bind(&frequency)
+    .bind(enabled)
+    .bind(frequency_seconds(frequency.as_deref()))
+    .bind(alert_on_results)
     .fetch_one(&state.pool)
     .await?;
     Ok((
         StatusCode::CREATED,
         Json(
             json!({"id": id, "name": name, "hypothesis": payload.hypothesis.trim(),
-                   "query": payload.query, "created_at": created_at}),
+                   "query": payload.query, "created_at": created_at,
+                   "schedule_frequency": frequency, "enabled": enabled,
+                   "alert_on_results": alert_on_results}),
         ),
     ))
 }
@@ -1878,18 +1967,46 @@ pub async fn list_saved_hunts(
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
 ) -> AppResult<Json<Vec<Value>>> {
-    let rows: Vec<(String, String, String, Value, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT id, name, hypothesis, query, created_at FROM saved_hunts
-         WHERE company_id = $1 ORDER BY created_at DESC",
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        Value,
+        Option<String>,
+        bool,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        bool,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, name, hypothesis, query, schedule_frequency, enabled,
+                    next_run_at, last_run_at, alert_on_results, created_at
+         FROM saved_hunts WHERE company_id = $1 ORDER BY created_at DESC",
     )
     .bind(&tenant.company_id)
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, name, hypothesis, query, created_at)| {
-                json!({"id": id, "name": name, "hypothesis": hypothesis, "query": query, "created_at": created_at})
-            })
+            .map(
+                |(
+                    id,
+                    name,
+                    hypothesis,
+                    query,
+                    schedule_frequency,
+                    enabled,
+                    next_run_at,
+                    last_run_at,
+                    alert_on_results,
+                    created_at,
+                )| {
+                    json!({"id": id, "name": name, "hypothesis": hypothesis, "query": query,
+                       "schedule_frequency": schedule_frequency, "enabled": enabled,
+                       "next_run_at": next_run_at, "last_run_at": last_run_at,
+                       "alert_on_results": alert_on_results, "created_at": created_at})
+                },
+            )
             .collect(),
     ))
 }
@@ -2097,6 +2214,15 @@ pub async fn request_forensics(
     .bind(&tenant.user_id)
     .execute(&state.pool)
     .await?;
+    record_custody_event(
+        &state.pool,
+        &id,
+        &tenant.company_id,
+        "requested",
+        Some(&tenant.user_id),
+        json!({"incident_id": incident_id, "asset_id": payload.asset_id}),
+    )
+    .await?;
     let command_id = short_id("CMD");
     sqlx::query(
         "INSERT INTO asset_commands (id, company_id, asset_id, command_type, args, requested_by)
@@ -2139,10 +2265,13 @@ pub async fn list_forensics(
         Option<String>,
         String,
         Value,
+        Option<String>,
+        Option<String>,
         DateTime<Utc>,
         Option<DateTime<Utc>>,
     )> = sqlx::query_as(
-        "SELECT id, incident_id, asset_id, status, artifacts, created_at, completed_at
+        "SELECT id, incident_id, asset_id, status, artifacts, artifacts_hash, signature,
+                    created_at, completed_at
              FROM forensic_collections WHERE company_id = $1 AND incident_id = $2
              ORDER BY created_at DESC",
     )
@@ -2153,9 +2282,20 @@ pub async fn list_forensics(
     Ok(Json(
         rows.into_iter()
             .map(
-                |(id, incident_id, asset_id, status, artifacts, created_at, completed_at)| {
+                |(
+                    id,
+                    incident_id,
+                    asset_id,
+                    status,
+                    artifacts,
+                    hash,
+                    signature,
+                    created_at,
+                    completed_at,
+                )| {
                     json!({"id": id, "incident_id": incident_id, "asset_id": asset_id,
-                       "status": status, "artifacts": artifacts, "created_at": created_at,
+                       "status": status, "artifacts": artifacts, "artifacts_hash": hash,
+                       "signature": signature, "created_at": created_at,
                        "completed_at": completed_at})
                 },
             )
@@ -2174,22 +2314,37 @@ pub async fn get_forensics(
         Option<String>,
         String,
         Value,
+        Option<String>,
+        Option<String>,
         DateTime<Utc>,
         Option<DateTime<Utc>>,
     )> = sqlx::query_as(
-        "SELECT id, incident_id, asset_id, status, artifacts, created_at, completed_at
+        "SELECT id, incident_id, asset_id, status, artifacts, artifacts_hash, signature,
+                    created_at, completed_at
              FROM forensic_collections WHERE id = $1 AND company_id = $2",
     )
     .bind(&collection_id)
     .bind(&tenant.company_id)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((id, incident_id, asset_id, status, artifacts, created_at, completed_at)) = row else {
+    let Some((
+        id,
+        incident_id,
+        asset_id,
+        status,
+        artifacts,
+        hash,
+        signature,
+        created_at,
+        completed_at,
+    )) = row
+    else {
         return Err(AppError::not_found("recolección forense no encontrada"));
     };
     Ok(Json(
         json!({"id": id, "incident_id": incident_id, "asset_id": asset_id,
-                   "status": status, "artifacts": artifacts, "created_at": created_at,
+                   "status": status, "artifacts": artifacts, "artifacts_hash": hash,
+                   "signature": signature, "created_at": created_at,
                    "completed_at": completed_at}),
     ))
 }

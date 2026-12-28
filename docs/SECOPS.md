@@ -1,14 +1,28 @@
-# Sentinel Ledger SecOps — Monitorización, detección, respuesta, hunting, forense, protección, threat intel y hardening
+# Sentinel Ledger SecOps — Monitorización, detección, respuesta, hunting, forense, protección, threat intel, hardening y SOAR
 
 ## 1. Monitorización
 - Inventario de activos (`POST /api/assets`, `GET /api/assets/:id`) con hostname, IP, SO, criticidad, etiquetas y token de agente (`agt_...`).
-- Agente: `POST /api/agents/checkin` con `Authorization: Bearer agt_...`; reporta heartbeat, métricas CPU/memoria/disco, telemetría, controles y hardening.
+- Agente: `POST /api/agents/checkin` con `Authorization: Bearer agt_...`; reporta heartbeat, métricas CPU/memoria/disco, telemetría, controles, hardening, muestras de métricas (`metric_samples`) y pares descubiertos (`discovered_assets`).
 - `POST /api/monitor-targets` crea sondas HTTP con intervalo configurable; el job `monitoring.run` las comprueba, marca `online/offline` y crea incidentes `[MONITOREO]` al caer.
 - Activos sin heartbeat > 5 min pasan a `offline` y generan incidente.
 - Resumen: `GET /api/monitoring/overview`; ejecución manual `POST /api/monitoring/run`.
 
+### Agente oficial Linux
+- Script de referencia: `scripts/sentinel-agent.sh`.
+- Recoge métricas básicas, controles y hardening del host, ejecuta comandos en check-in y confirma con `POST /api/agents/commands/:id/ack`.
+- **Modo seguro por defecto**: sin `SENTINEL_AGENT_LIVE=1` solo simula acciones destructivas y reporta estado.
+- Uso:
+  ```bash
+  AGENT_TOKEN=agt_... SENTINEL_URL=https://sentinel.example ./scripts/sentinel-agent.sh --once
+  # producción (requiere privilegios para iptables/ufw):
+  AGENT_TOKEN=agt_... SENTINEL_URL=https://sentinel.example \
+    SENTINEL_AGENT_LIVE=1 SENTINEL_SERVER_IP=203.0.113.10 ./scripts/sentinel-agent.sh
+  ```
+- Variables: `SENTINEL_URL`, `AGENT_TOKEN`, `SENTINEL_AGENT_INTERVAL`, `SENTINEL_AGENT_LIVE`, `SENTINEL_AGENT_STATE_DIR`, `SENTINEL_SERVER_IP`.
+
 ## 2. Detección
 - Reglas propias (`GET/POST/DELETE /api/detection-rules`) con `event_type`, campo (columnas de telemetría o `raw.*`), operador (`contains`, `equals`, `prefix`, `suffix`, `regex`, `gt`, `lt`), severidad y técnica MITRE.
+- Importación Sigma: `POST /api/detection-rules/import-sigma` acepta YAML (`text/yaml`/`text/plain`) o JSON `{"sigma_yaml": "..."}`. Mapea campos/operadores/logsource y técnicas ATT&CK, y expande selecciones/listas en reglas de detección.
 - Telemetría directa `POST /api/telemetry/events` o vía agente.
 - Al coincidir una regla se crea incidente `[DETECCIÓN]`, veredicto `ataque_confirmado`, evidencia y contención según política.
 
@@ -19,12 +33,17 @@
 
 ## 4. Threat Hunting
 - `POST /api/hunts/run` consulta la telemetría por activo, tipo de evento, proceso, línea de comandos, IP origen/destino, hash, usuario y ventana temporal.
-- Hipótesis guardadas: `POST/GET/DELETE /api/hunts/saved`.
+- Hipótesis guardadas: `GET/POST /api/hunts/saved`, `DELETE/PATCH /api/hunts/saved/:id`.
+- Programación: `schedule_frequency` (`daily`, `weekly`, `monthly`), `enabled`, `next_run_at`, `last_run_at`, `alert_on_results`. El job `hunts.run` ejecuta las hipótesis vencidas, crea incidentes `[HUNT]` si hay resultados y emite `hunt.completed`.
+- Ejecución manual: `POST /api/hunts/saved/:id/run`.
 
-## 5. Análisis forense
+## 5. Análisis forense y cadena de custodia
 - `POST /api/incidents/:id/forensics` solicita recolección al agente (comando `collect_forensics`).
-- El agente devuelve artefactos (procesos, conexiones, archivos, etc.) al confirmar el comando; se guardan en `forensic_collections`.
-- Consulta: `GET /api/incidents/:id/forensics`, `GET /api/forensics/:id`.
+- Al confirmar el comando, los artefactos se guardan y sellan con SHA-256 (`artifacts_hash`) y firma HMAC-SHA256 (`signature`, `hmac-sha256=...`).
+- Consulta: `GET /api/incidents/:id/forensics`, `GET /api/forensics`, `GET /api/forensics/:id`.
+- Cadena de custodia: `GET/POST /api/forensics/:id/custody` (`accessed`, `exported`, `verified`, `transferred`, `note`).
+- Verificación de integridad: `GET /api/forensics/:id/verify` recalcula hash y firma, detecta manipulación y registra evento `verified`.
+- Manifiesto exportable firmado: `GET /api/forensics/:id/manifest`.
 
 ## 6. Protección
 - El agente reporta controles (firewall, antivirus, EDR, etc.) en su check-in; se almacenan en `security_controls`.
@@ -33,14 +52,37 @@
 
 ## 7. Inteligencia de amenazas
 - Indicadores IoC (`ip`, `domain`, `hash_sha256`, `url`) con confianza, fuente y vigencia: `GET/POST/DELETE /api/threat-intel/indicators`.
+- Feeds programados: `GET/POST /api/threat-intel/feeds`, `DELETE /api/threat-intel/feeds/:id`, `POST /api/threat-intel/feeds/:id/run`. Tipos `stix` (JSON), `misp` (JSON con `Attribute`) y `csv`. El job `threat_intel.feeds` actualiza los feeds vencidos y hace upsert en `threat_indicators`.
+- Validación de URL: HTTPS (HTTP solo fuera de producción), tamaño máximo 2 MB, sin redirecciones y en producción se rechaza hosts privados/loopback y resoluciones DNS privadas.
 - La telemetría se cruza contra IoCs activos y genera incidentes `[IOC]` con contención automática.
 
-## 8. Hardening
+## 8. Descubrimiento de activos y métricas
+- Activos descubiertos por agente o manual: `GET/POST /api/discovery/assets`; promoción a activo inventariado con token de agente: `POST /api/discovery/assets/:id/promote`.
+- Muestras de métricas batch (`snmp`, `netflow`, `agent`, etc.): `POST /api/metrics/samples`; consulta con filtros: `GET /api/metrics/samples`.
+
+## 9. Hardening y remediación
 - Hallazgos por activo (`hardening_findings`) reportados por el agente o derivados de controles deshabilitados (firewall, antivirus, EDR).
 - Score global y recomendaciones: `GET /api/hardening/overview`.
+- Remediación: `POST /api/hardening/remediate` con `finding_id`, `asset_id` o sin argumentos (todos los activos con hallazgos no superados) encola `enable_firewall`, `update_antivirus` o `run_hardening`; el agente ejecuta y reporta controles/hardening actualizados en el ack.
+
+## 10. UEBA
+- Anomalías heurísticas sobre telemetría: `GET /api/ueba/anomalies`.
+- Tipos: `user_spike` (picos de eventos por usuario), `source_ip_spike` (picos por IP origen), `off_hours_admin` (actividad privilegiada 00:00–05:59 UTC), `new_high_severity_process` (proceso de severidad alta/crítica no visto en 30 días en el activo).
+- `POST /api/ueba/analyze` crea incidentes `[UEBA]` con veredicto `sospechoso` (con deduplicación de 6 h para incidentes abiertos). El job `ueba.analyze` lo ejecuta periódicamente.
+
+## 11. Playbooks SOAR con aprobaciones
+- CRUD: `GET/POST /api/playbooks`, `PATCH/DELETE /api/playbooks/:id`; ejecución manual `POST /api/playbooks/:id/run` con `incident_id` opcional.
+- Condiciones JSON: `severity`, `verdict`, `status`, `title_contains`, `tags` (valores exactos/listas, sin distinción de mayúsculas).
+- Disparadores: al crear incidentes SOC se evalúan playbooks habilitados con `trigger_event` igual al veredicto, `any` o `incident.created`.
+- Pasos ordenados: `webhook`, `notify`, `tag_incident`, `block_ip`, `isolate_asset`, `restore_network`, `command`, `kill_process`.
+- Acciones destructivas (`block_ip`, `isolate_asset`, `restore_network`, `command`, `kill_process`) requieren aprobación humana: la ejecución queda `awaiting_approval` y se aprueba/rechaza con `POST /api/playbooks/runs/:id/approve` o `/reject` (permiso de aprobación). La aprobación es atómica para evitar doble ejecución.
+- Historial: `GET /api/playbooks/runs` (filtros `incident_id`, `playbook_id`).
 
 ## Límites honestos y seguridad
-- El agente es un contrato HTTP; Sentinel Ledger no instala ni modifica por sí solo el firewall del sistema operativo ni aísla hardware: ejecuta el comando en el agente/EDR conectado.
-- El bloqueo de IP es a nivel de API; las IPs privadas/loopback nunca se bloquean automáticamente.
-- Para aislamiento de red real, firewall o erradicación de malware, el agente/EDR conectado debe ejecutar los comandos y reportar el resultado; los webhooks firmados permiten integrar SOAR/EDR.
+- El agente es un contrato HTTP; Sentinel Ledger no instala ni modifica por sí solo el firewall del sistema operativo ni aísla hardware: ejecuta el comando en el agente/EDR conectado. `scripts/sentinel-agent.sh` simula por defecto y requiere `SENTINEL_AGENT_LIVE=1` para acciones reales.
+- El bloqueo de IP es a nivel de API; las IPs privadas/loopback nunca se bloquean automáticamente (tampoco en playbooks).
+- La importación Sigma es una aproximación: expande selecciones/listas en reglas individuales y no representa condiciones booleanas AND/OR compuestas ni correlación de eventos; revisa las reglas importadas antes de confiar en ellas.
+- La verificación forense detecta cambios en artefactos almacenados; la firma HMAC depende de `JWT_SECRET` y no sustituye sellado criptográfico externo/WORM.
+- UEBA es heurística estadística, no un modelo de ML entrenado; puede requerir ajuste según el volumen del tenant.
+- Los feeds aplican validación SSRF (HTTPS, bloqueo de hosts/resoluciones privadas en producción, sin redirecciones) pero dependen de la resolución DNS del entorno.
 - Las sondas de monitorización bloquean hosts privados en producción para evitar SSRF.

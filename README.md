@@ -309,14 +309,18 @@ Variables nuevas documentadas en `.env.example` y `docker-compose.yml`.
 - Documento completo: [docs/IA-Y-CONTENCION.md](docs/IA-Y-CONTENCION.md).
 
 
-## SecOps completo (monitorización, detección, respuesta, hunting, forense, protección, threat intel y hardening)
+## SecOps completo (monitorización, detección, respuesta, hunting, forense, protección, threat intel, hardening, SOAR y UEBA)
 
-- **Agentes y activos**: inventario `/api/assets`, check-in `/api/agents/checkin`, comandos `/api/assets/:id/commands` y confirmación `/api/agents/commands/:id/ack`.
+- **Agentes y activos**: inventario `/api/assets`, check-in `/api/agents/checkin`, comandos `/api/assets/:id/commands` y confirmación `/api/agents/commands/:id/ack`. Agente Linux de referencia en `scripts/sentinel-agent.sh` (modo simulación por defecto; `SENTINEL_AGENT_LIVE=1` para acciones reales).
 - **Monitorización**: sondas HTTP `/api/monitor-targets`, resumen `/api/monitoring/overview`, job `monitoring.run`.
-- **Detección**: reglas `/api/detection-rules`, telemetría `/api/telemetry/events`, IoCs `/api/threat-intel/indicators`.
-- **Respuesta**: aislamiento de activo, bloqueo de IP, cuarentena, comandos y acciones `/api/incidents/:id/containment`.
-- **Threat hunting**: `/api/hunts/run`, `/api/hunts/saved`.
-- **Forense**: `/api/incidents/:id/forensics`, `/api/forensics/:id`.
-- **Protección y hardening**: `/api/protection/overview`, `/api/hardening/overview`.
-- **Interfaz**: panel SOC en `/portal` con activos, estado, monitorización y hardening.
+- **Detección**: reglas `/api/detection-rules`, importación Sigma `/api/detection-rules/import-sigma`, telemetría `/api/telemetry/events`, IoCs `/api/threat-intel/indicators`.
+- **Respuesta**: aislamiento de activo, bloqueo de IP pública, cuarentena, comandos y acciones `/api/incidents/:id/containment`.
+- **Threat hunting**: `/api/hunts/run`, hipótesis guardadas `/api/hunts/saved`, programación `daily/weekly/monthly` y job `hunts.run`.
+- **Forense**: recolección `/api/incidents/:id/forensics`, sellado SHA-256 + HMAC, cadena de custodia `/api/forensics/:id/custody`, verificación `/api/forensics/:id/verify` y manifiesto firmado `/api/forensics/:id/manifest`.
+- **Inteligencia**: feeds STIX/MISP/CSV `/api/threat-intel/feeds` con job `threat_intel.feeds`.
+- **Descubrimiento y métricas**: activos descubiertos `/api/discovery/assets` (promoción a activo), métricas SNMP/NetFlow/agente `/api/metrics/samples`.
+- **Protección y hardening**: `/api/protection/overview`, `/api/hardening/overview`, remediación `/api/hardening/remediate`.
+- **UEBA**: anomalías `/api/ueba/anomalies`, creación de incidentes `/api/ueba/analyze`, job `ueba.analyze`.
+- **SOAR**: playbooks `/api/playbooks`, ejecuciones `/api/playbooks/runs` con aprobación humana para acciones destructivas.
+- **Interfaz**: panel SOC en `/portal` con activos, hardening/remediación, descubrimiento, métricas, hunting programado, feeds, playbooks/aprobaciones, Sigma/UEBA y cadena de custodia forense.
 - Documentación y límites: [docs/SECOPS.md](docs/SECOPS.md).
