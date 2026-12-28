@@ -16,6 +16,10 @@ pub const TABLES: &[&str] = &[
     "payment_events",
     "api_keys",
     "stripe_events",
+    "user_invitations",
+    "password_reset_tokens",
+    "export_schedules",
+    "export_runs",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];

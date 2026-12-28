@@ -38,6 +38,7 @@ fn config_with(database_url: String) -> Config {
         seed_demo_data: false,
         log_json: false,
         redis_url: None,
+        expose_reset_links: true,
     }
 }
 
@@ -1319,6 +1320,7 @@ async fn stripe_checkout_works_against_stripe_mock_service() {
 
     // La segunda llamada reutiliza el cliente guardado contra stripe-mock.
     let res = app
+        .clone()
         .oneshot(acme_admin("POST", "/api/billing/checkout", None))
         .await
         .unwrap();
@@ -1329,6 +1331,21 @@ async fn stripe_checkout_works_against_stripe_mock_service() {
             .await
             .unwrap();
     assert_eq!(stored_again.as_deref(), Some(customer_id.as_str()));
+
+    // Checkout multi-plan con price_data recurrente contra stripe-mock.
+    let res = app
+        .oneshot(acme_admin(
+            "POST",
+            "/api/billing/checkout",
+            Some(json!({"plan": "empresa", "billing_cycle": "monthly"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let plan_body = json_body(res).await;
+    assert_eq!(plan_body["plan"], "SENTINEL-LEDGER-EMPRESA");
+    assert_eq!(plan_body["billing_cycle"], "monthly");
+    assert!(plan_body["id"].as_str().unwrap().starts_with("cs_"));
 }
 
 #[tokio::test]
@@ -1890,4 +1907,605 @@ async fn auth_endpoints_are_rate_limited_per_client() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn checkout_supports_plans_and_billing_cycles() {
+    let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mock_calls = calls.clone();
+    let mock_app = Router::new()
+        .route(
+            "/v1/customers",
+            axum::routing::post({
+                let mock_calls = mock_calls.clone();
+                move |body: String| {
+                    mock_calls.lock().unwrap().push(body);
+                    async move { axum::Json(json!({"id": "cus_plan_123"})) }
+                }
+            }),
+        )
+        .route(
+            "/v1/checkout/sessions",
+            axum::routing::post({
+                let mock_calls = mock_calls.clone();
+                move |body: String| {
+                    mock_calls.lock().unwrap().push(body);
+                    async move {
+                        axum::Json(json!({
+                            "id": "cs_plan_123",
+                            "url": "https://checkout.stripe.test/session/cs_plan_123"
+                        }))
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+
+    let url = base_url();
+    let mut config = config_with(url);
+    config.stripe = Some(StripeConfig {
+        secret_key: "sk_test_mock".to_string(),
+        webhook_secret: "whsec_test_secret".to_string(),
+        product_id: None,
+        price_id: None,
+        api_base: format!("http://{addr}"),
+    });
+    let state = test_state_with(config).await;
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/billing/checkout",
+            Some(json!({"plan": "empresa", "billing_cycle": "annual"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["plan"], "SENTINEL-LEDGER-EMPRESA");
+    assert_eq!(body["billing_cycle"], "annual");
+    assert_eq!(body["amount_usd"], 2988.0);
+    let recorded = calls.lock().unwrap().clone();
+    let session = recorded.last().unwrap();
+    assert!(session.contains("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=298800"));
+    assert!(session.contains("line_items%5B0%5D%5Bprice_data%5D%5Brecurring%5D%5Binterval%5D=year"));
+    assert!(session.contains("metadata%5Bplan%5D=SENTINEL-LEDGER-EMPRESA"));
+    assert!(session.contains("metadata%5Bbilling_cycle%5D=annual"));
+    assert!(session.contains("metadata%5Bseats%5D=50"));
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/billing/checkout",
+            Some(json!({"plan": "inexistente", "billing_cycle": "monthly"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/billing/checkout",
+            Some(json!({"billing_cycle": "monthly"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Sin plan y sin STRIPE_PRICE_ID no se puede cobrar: 503.
+    let res = app
+        .oneshot(acme_admin("POST", "/api/billing/checkout", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn invitation_flow_creates_user_with_role_and_accepts_once() {
+    let state = test_state().await;
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/users/invitations",
+            Some(json!({"email": "nuevo@acme.test", "role": "analista"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/users/invitations",
+            Some(json!({"email": "nuevo@acme.test", "role": "analista"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let invitation = json_body(res).await;
+    let token = invitation["invite_token"].as_str().unwrap().to_string();
+    assert!(invitation["invite_url"]
+        .as_str()
+        .unwrap()
+        .contains("invite_token="));
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/users/invitations",
+            Some(json!({"email": "nuevo@acme.test", "role": "analista"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/users/invitations",
+            Some(json!({"email": "analista@acme.test", "role": "analista"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/users/invitations",
+            Some(json!({"email": "otro@acme.test", "role": "superadmin"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/users/invitations", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 1);
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/accept-invitation",
+        vec![],
+        Some(json!({"token": token, "password": "NuevoPass123!", "name": "Nuevo Analista"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let accepted = json_body(res).await;
+    assert_eq!(accepted["user"]["email"], "nuevo@acme.test");
+    assert_eq!(accepted["user"]["role"], "analista");
+    assert_eq!(accepted["user"]["company_id"], "ACME-001");
+
+    // El token de invitación es de un solo uso.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/accept-invitation",
+        vec![],
+        Some(json!({"token": token, "password": "NuevoPass123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Login con la cuenta aceptada.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(json!({"email": "nuevo@acme.test", "password": "NuevoPass123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Invitación revocada no se puede aceptar.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/users/invitations",
+            Some(json!({"email": "revocada@acme.test", "role": "lector"})),
+        ))
+        .await
+        .unwrap();
+    let revoked = json_body(res).await;
+    let revoked_id = revoked["id"].as_str().unwrap().to_string();
+    let revoked_token = revoked["invite_token"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "DELETE",
+            &format!("/api/users/invitations/{revoked_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/accept-invitation",
+        vec![],
+        Some(json!({"token": revoked_token, "password": "NuevoPass123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn password_reset_flow_invalidates_refresh_and_token_single_use() {
+    let state = test_state().await;
+    let app = app(state);
+
+    let auth = register_user(&app, "reset@example.com").await;
+    let old_refresh = auth["refresh_token"].as_str().unwrap().to_string();
+
+    // Email inexistente responde igual pero sin token.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/forgot-password",
+        vec![],
+        Some(json!({"email": "noexiste@example.com"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(json_body(res).await.get("reset_token").is_none());
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/forgot-password",
+        vec![],
+        Some(json!({"email": "reset@example.com"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let forgot = json_body(res).await;
+    let reset_token = forgot["reset_token"].as_str().unwrap().to_string();
+    assert!(forgot["reset_url"]
+        .as_str()
+        .unwrap()
+        .contains("reset_token="));
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/reset-password",
+        vec![],
+        Some(json!({"token": "invalido", "password": "NuevaPass123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/reset-password",
+        vec![],
+        Some(json!({"token": reset_token, "password": "NuevaPass123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Token de un solo uso.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/reset-password",
+        vec![],
+        Some(json!({"token": reset_token, "password": "OtraPass123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Refresh anterior revocado.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/refresh",
+        vec![],
+        Some(json!({"refresh_token": old_refresh})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(json!({"email": "reset@example.com", "password": "DemoPass123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(json!({"email": "reset@example.com", "password": "NuevaPass123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn scheduled_exports_require_plan_and_generate_runs() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/incidents/INC-001/decisions",
+            Some(json!({
+                "action": "confirmar",
+                "reason": "Decisión para exportación programada",
+                "evidence_ids": ["EV-001"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Plan Equipo no incluye exportaciones programadas.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/exports/schedules",
+            Some(json!({"format": "csv", "frequency": "daily"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    sqlx::query(
+        "UPDATE subscriptions SET plan = 'SENTINEL-LEDGER-EMPRESA' WHERE company_id = 'ACME-001'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/exports/schedules",
+            Some(json!({"format": "csv", "frequency": "daily"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/exports/schedules",
+            Some(json!({"format": "pdf", "frequency": "daily"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/exports/schedules",
+            Some(json!({"format": "csv", "frequency": "daily"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let schedule = json_body(res).await;
+    let schedule_id = schedule["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/exports/schedules/{schedule_id}/run"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let run = json_body(res).await;
+    let download_url = run["download_url"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", &download_url, None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("text/csv"));
+    let csv = body_text(res).await;
+    assert!(csv.contains("Decisión para exportación programada"));
+
+    // Aislamiento entre empresas al descargar.
+    let res = app
+        .clone()
+        .oneshot(global_viewer("GET", &download_url, None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Programación vencida: el worker genera el run y avanza next_run_at.
+    sqlx::query(
+        "UPDATE export_schedules SET next_run_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
+    )
+    .bind(&schedule_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let created = backend::handlers::exports::run_due_exports(&pool)
+        .await
+        .unwrap();
+    assert_eq!(created, 1);
+    let created_again = backend::handlers::exports::run_due_exports(&pool)
+        .await
+        .unwrap();
+    assert_eq!(created_again, 0);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            &format!("/api/exports/schedules/{schedule_id}/runs"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let runs = json_body(res).await;
+    assert_eq!(runs.as_array().unwrap().len(), 2);
+
+    // Segunda programación en Excel.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/exports/schedules",
+            Some(json!({"format": "xlsx", "frequency": "monthly"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let xlsx_schedule = json_body(res).await;
+    let xlsx_id = xlsx_schedule["id"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/exports/schedules/{xlsx_id}/run"),
+            None,
+        ))
+        .await
+        .unwrap();
+    let xlsx_run = json_body(res).await;
+    let xlsx_url = xlsx_run["download_url"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", &xlsx_url, None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "DELETE",
+            &format!("/api/exports/schedules/{schedule_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/exports/schedules", None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn checkout_webhook_persists_plan_cycle_and_seats() {
+    let url = base_url();
+    let mut config = config_with(url);
+    config.stripe = Some(StripeConfig {
+        secret_key: "sk_test_mock".to_string(),
+        webhook_secret: "whsec_test_secret".to_string(),
+        product_id: None,
+        price_id: None,
+        api_base: "http://127.0.0.1:1".to_string(),
+    });
+    let state = test_state_with(config).await;
+    let app = app(state);
+    let event = json!({
+        "id": "evt_checkout_completed_plan",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "customer": "cus_plan_mock",
+                "subscription": "sub_plan_mock",
+                "metadata": {
+                    "company_id": "ACME-001",
+                    "plan": "SENTINEL-LEDGER-EMPRESA",
+                    "billing_cycle": "annual",
+                    "seats": "50"
+                }
+            }
+        }
+    });
+    let payload = serde_json::to_vec(&event).unwrap();
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let signature = sign_webhook_payload("whsec_test_secret", timestamp, &payload);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/stripe/webhooks")
+                .method("POST")
+                .header("stripe-signature", signature)
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/subscriptions", None))
+        .await
+        .unwrap();
+    let subscriptions = json_body(res).await;
+    let subscription = subscriptions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["plan"] == "SENTINEL-LEDGER-EMPRESA")
+        .expect("suscripción del plan Empresa");
+    assert_eq!(subscription["billing_cycle"], "annual");
+    assert_eq!(subscription["seats"], 50);
 }

@@ -110,3 +110,27 @@ puede integrarse.
 - Validar disposición a pagar de los tres planes con los primeros pilotos.
 - Medir consumo real de IA antes de incluir un límite o add-on de IA.
 - Evaluar conectores empaquetados para los SIEM/EDR más pedidos.
+
+
+## 6. Checkout multi-plan, invitaciones y exportaciones programadas
+
+Implementado como continuación del bloque de decisiones:
+
+- **Checkout multi-plan**: el administrador elige plan y ciclo; el servidor
+  toma el monto del catálogo vigente (USD 99/299/799 mensual; 990/2.988/7.990
+  anual) y crea la sesión Stripe con `price_data` recurrente. Los metadatos
+  `plan`, `billing_cycle` y `seats` viajan a la sesión y a la suscripción; los
+  webhooks actualizan plan, plazas y ciclo en PostgreSQL. El campo
+  `STRIPE_PRICE_ID` queda como compatibilidad legada.
+- **Invitaciones**: el administrador invita por email y rol (vigencia 7 días,
+  token de un solo uso, hash en base de datos). Si la cuenta no existe, quien
+  acepta crea su contraseña y recibe sesión con cookies HttpOnly/CSRF.
+- **Recuperación de contraseña**: token de un solo uso con vigencia 1 hora,
+  respuesta uniforme para no revelar emails registrados y revocación de todos
+  los refresh tokens al cambiar la contraseña. En desarrollo
+  `EXPOSE_RESET_LINKS=true` permite mostrar el enlace; para producción falta
+  integrar un proveedor de correo.
+- **Exportaciones programadas**: programaciones diaria/semanal/mensual en CSV o
+  Excel, ejecución manual y worker que genera archivos (tabla `export_runs`)
+  descargables por la empresa. Incluidas en plan Empresa y Corporativo;
+  requieren suscripción activa de ese plan.

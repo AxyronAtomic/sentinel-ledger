@@ -79,3 +79,76 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
         },
     ]
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CheckoutPlan {
+    pub sku: String,
+    pub name: String,
+    pub amount_cents: i64,
+    pub interval: &'static str,
+    pub billing_cycle: String,
+    pub seats: i32,
+}
+
+fn normalize_plan_key(value: &str) -> String {
+    value.trim().to_ascii_uppercase().replace(['-', '_'], " ")
+}
+
+pub fn resolve_checkout_plan(plan: &str, billing_cycle: &str) -> Option<CheckoutPlan> {
+    let key = normalize_plan_key(plan);
+    let product = default_catalog().into_iter().find(|product| {
+        let sku = normalize_plan_key(&product.sku);
+        let short = sku.rsplit(' ').next().unwrap_or_default().to_string();
+        sku == key || short == key || normalize_plan_key(&product.name) == key
+    })?;
+    let (cycle, interval, amount_usd) = match billing_cycle.trim().to_ascii_lowercase().as_str() {
+        "monthly" | "mensual" | "month" | "mes" => ("monthly", "month", product.monthly_price_usd),
+        "annual" | "anual" | "year" | "año" | "ano" => {
+            ("annual", "year", product.annual_price_usd)
+        }
+        _ => return None,
+    };
+    Some(CheckoutPlan {
+        sku: product.sku,
+        name: product.name,
+        amount_cents: (amount_usd * 100.0).round() as i64,
+        interval,
+        billing_cycle: cycle.to_string(),
+        seats: product.contracted_seats,
+    })
+}
+
+pub fn seats_for_plan(plan: &str) -> i32 {
+    let sku = plan.trim().to_ascii_uppercase();
+    default_catalog()
+        .into_iter()
+        .find(|product| product.sku.eq_ignore_ascii_case(&sku))
+        .map(|product| product.contracted_seats)
+        .unwrap_or(10)
+}
+
+pub fn canonical_plan(plan: Option<&str>) -> String {
+    let Some(value) = plan else {
+        return "SENTINEL-LEDGER-EQUIPO".to_string();
+    };
+    default_catalog()
+        .into_iter()
+        .find(|product| {
+            product.sku.eq_ignore_ascii_case(value.trim())
+                || product
+                    .sku
+                    .rsplit('-')
+                    .next()
+                    .is_some_and(|short| short.eq_ignore_ascii_case(value.trim()))
+                || product.name.eq_ignore_ascii_case(value.trim())
+        })
+        .map(|product| product.sku)
+        .unwrap_or_else(|| "SENTINEL-LEDGER-EQUIPO".to_string())
+}
+
+pub fn canonical_billing_cycle(cycle: Option<&str>) -> &'static str {
+    match cycle.map(|value| value.trim().to_lowercase()).as_deref() {
+        Some("annual") | Some("anual") | Some("year") => "annual",
+        _ => "monthly",
+    }
+}

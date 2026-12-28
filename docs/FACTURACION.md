@@ -7,8 +7,13 @@
 
 Existe integración real con Stripe (`POST /api/billing/checkout` y
 `POST /api/stripe/webhooks`) que actualiza suscripciones, facturas y
-`payment_intents`; requiere configurar claves, `STRIPE_PRICE_ID` y secreto de
-webhook. Sin configuración los endpoints reales devuelven 503 y no cobran.
+`payment_intents`; requiere configurar claves y secreto de webhook. Sin
+configuración los endpoints reales devuelven 503 y no cobran.
+
+El checkout acepta `{"plan":"equipo|empresa|corporativo","billing_cycle":"monthly|annual"}`
+y usa el precio vigente del catálogo con `price_data` recurrente; guarda
+`billing_cycle` y las plazas del plan en la suscripción. Si se omite el cuerpo,
+mantiene el comportamiento legado con `STRIPE_PRICE_ID`.
 
 ## Precios de referencia
 
@@ -46,3 +51,15 @@ misma empresa y factura devuelve el evento original y no crea otra activación.
 - `GET /api/payment-events`
 - `POST /api/billing/checkout`
 - `POST /api/stripe/webhooks`
+
+## Exportaciones programadas
+
+- `GET/POST /api/exports/schedules`
+- `DELETE /api/exports/schedules/:id`
+- `POST /api/exports/schedules/:id/run`
+- `GET /api/exports/schedules/:id/runs`
+- `GET /api/exports/runs/:id/download`
+
+Requieren plan Empresa o Corporativo activo para crear programaciones. El
+worker del backend revisa vencimientos cada 60 segundos y genera archivos CSV o
+Excel almacenados por empresa.

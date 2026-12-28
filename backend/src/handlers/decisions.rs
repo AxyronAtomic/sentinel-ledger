@@ -14,7 +14,7 @@ use rust_xlsxwriter::{Format, Workbook};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-async fn load_decisions(pool: &PgPool, company_id: &str) -> AppResult<Vec<Decision>> {
+pub(crate) async fn load_decisions(pool: &PgPool, company_id: &str) -> AppResult<Vec<Decision>> {
     let decisions = sqlx::query_as::<_, Decision>(
         "SELECT d.id, d.incident_id, d.company_id, d.action, d.reason, d.author_id,
                 u.name AS author_name, d.created_at, d.evidence_ids
@@ -120,14 +120,7 @@ fn csv_field(value: &str) -> String {
     format!("\"{}\"", safe.replace('"', "\"\""))
 }
 
-pub async fn export_decisions(
-    State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
-) -> AppResult<impl IntoResponse> {
-    if !tenant.can_export() {
-        return Err(AppError::forbidden("rol no autorizado para exportar"));
-    }
-    let decisions = load_decisions(&state.pool, &tenant.company_id).await?;
+pub(crate) fn decisions_csv(decisions: &[Decision]) -> String {
     // BOM UTF-8 para que Excel en español reconozca acentos correctamente.
     let mut csv = String::from(
         "\u{FEFF}id,incident_id,company_id,action,reason,author_id,author_name,created_at,evidence_ids\n",
@@ -151,6 +144,17 @@ pub async fn export_decisions(
         );
         csv.push('\n');
     }
+    csv
+}
+
+pub async fn export_decisions(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<impl IntoResponse> {
+    if !tenant.can_export() {
+        return Err(AppError::forbidden("rol no autorizado para exportar"));
+    }
+    let decisions = load_decisions(&state.pool, &tenant.company_id).await?;
     Ok((
         StatusCode::OK,
         [
@@ -160,7 +164,7 @@ pub async fn export_decisions(
                 "attachment; filename=\"sentinel-ledger-decisions.csv\"",
             ),
         ],
-        csv,
+        decisions_csv(&decisions),
     ))
 }
 
@@ -169,14 +173,7 @@ fn xlsx_error(err: rust_xlsxwriter::XlsxError) -> AppError {
     AppError::internal("no se pudo generar el archivo Excel")
 }
 
-pub async fn export_decisions_xlsx(
-    State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
-) -> AppResult<impl IntoResponse> {
-    if !tenant.can_export() {
-        return Err(AppError::forbidden("rol no autorizado para exportar"));
-    }
-    let decisions = load_decisions(&state.pool, &tenant.company_id).await?;
+pub(crate) fn decisions_xlsx(decisions: &[Decision]) -> AppResult<Vec<u8>> {
     let mut workbook = Workbook::new();
     let worksheet = workbook.add_worksheet();
     worksheet.set_name("Decisiones").map_err(xlsx_error)?;
@@ -227,7 +224,18 @@ pub async fn export_decisions_xlsx(
             .autofilter(0, 0, decisions.len() as u32, headers.len() as u16 - 1)
             .map_err(xlsx_error)?;
     }
-    let bytes = workbook.save_to_buffer().map_err(xlsx_error)?;
+    workbook.save_to_buffer().map_err(xlsx_error)
+}
+
+pub async fn export_decisions_xlsx(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<impl IntoResponse> {
+    if !tenant.can_export() {
+        return Err(AppError::forbidden("rol no autorizado para exportar"));
+    }
+    let decisions = load_decisions(&state.pool, &tenant.company_id).await?;
+    let bytes = decisions_xlsx(&decisions)?;
     Ok((
         StatusCode::OK,
         [

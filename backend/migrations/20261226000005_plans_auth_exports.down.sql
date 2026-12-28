@@ -1,0 +1,11 @@
+DROP INDEX IF EXISTS export_runs_schedule_idx;
+DROP TABLE IF EXISTS export_runs;
+DROP INDEX IF EXISTS export_schedules_company_idx;
+DROP INDEX IF EXISTS export_schedules_due_idx;
+DROP TABLE IF EXISTS export_schedules;
+DROP INDEX IF EXISTS password_reset_tokens_user_id_idx;
+DROP TABLE IF EXISTS password_reset_tokens;
+DROP INDEX IF EXISTS user_invitations_email_idx;
+DROP INDEX IF EXISTS user_invitations_company_id_idx;
+DROP TABLE IF EXISTS user_invitations;
+ALTER TABLE subscriptions DROP COLUMN IF EXISTS billing_cycle;

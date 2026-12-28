@@ -27,3 +27,11 @@ pub struct PaymentIntent {
     pub currency: String,
     pub status: String,
 }
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CheckoutRequest {
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub billing_cycle: Option<String>,
+}

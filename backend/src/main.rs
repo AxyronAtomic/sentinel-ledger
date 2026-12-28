@@ -48,6 +48,7 @@ async fn main() {
         .parse()
         .unwrap_or_else(|_| panic!("SENTINEL_LEDGER_ADDR inválida: {addr_text}"));
     let state = AppState::new(pool, config);
+    spawn_export_worker(state.pool.clone());
 
     tracing::info!(%addr, "Sentinel Ledger backend escuchando");
     println!("Sentinel Ledger backend escuchando en http://{}", addr);
@@ -66,4 +67,18 @@ fn init_tracing(config: &Config) {
     } else {
         let _ = builder.try_init();
     }
+}
+
+fn spawn_export_worker(pool: sqlx::PgPool) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            match backend::handlers::exports::run_due_exports(&pool).await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "exportaciones programadas generadas"),
+                Err(err) => tracing::error!(error = %err, "falló el worker de exportaciones"),
+            }
+        }
+    });
 }

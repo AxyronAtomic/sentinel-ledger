@@ -9,6 +9,7 @@ pub struct Subscription {
     pub plan: String,
     pub status: String,
     pub seats: i32,
+    pub billing_cycle: String,
     pub expires_at: DateTime<Utc>,
     pub commercial_active: bool,
     pub access_enabled: bool,
@@ -22,11 +23,16 @@ pub struct SubscriptionRow {
     pub plan: String,
     pub status: String,
     pub seats: i32,
+    pub billing_cycle: String,
     pub period_end: DateTime<Utc>,
     pub cancel_at_period_end: bool,
 }
 
 impl SubscriptionRow {
+    pub fn access_enabled(&self) -> bool {
+        self.status == "activa" && self.period_end > Utc::now() && self.seats > 0
+    }
+
     pub fn into_subscription(self) -> Subscription {
         let commercial_active = self.status == "activa" && self.period_end > Utc::now();
         Subscription {
@@ -35,6 +41,7 @@ impl SubscriptionRow {
             plan: self.plan,
             status: self.status,
             seats: self.seats,
+            billing_cycle: self.billing_cycle,
             expires_at: self.period_end,
             commercial_active,
             access_enabled: commercial_active && self.seats > 0,

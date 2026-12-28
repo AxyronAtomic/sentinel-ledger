@@ -24,6 +24,7 @@ pub struct Config {
     pub seed_demo_data: bool,
     pub log_json: bool,
     pub redis_url: Option<String>,
+    pub expose_reset_links: bool,
 }
 
 impl Config {
@@ -95,6 +96,7 @@ impl Config {
                 .map(|v| v.eq_ignore_ascii_case("json"))
                 .unwrap_or(false),
             redis_url: env::var("REDIS_URL").ok().filter(|v| !v.trim().is_empty()),
+            expose_reset_links: parse_bool("EXPOSE_RESET_LINKS", !production),
         })
     }
 

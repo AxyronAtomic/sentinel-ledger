@@ -1,5 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
+    models::{canonical_billing_cycle, canonical_plan, seats_for_plan},
     services::stripe::verify_webhook_signature,
     AppState,
 };
@@ -170,17 +171,45 @@ async fn handle_checkout_completed(state: &AppState, object: &Value) -> AppResul
     }
     if let Some(subscription_id) = string_field(object, "subscription") {
         let period_end = Utc::now() + Duration::days(30);
+        let metadata = object.get("metadata");
+        let plan = canonical_plan(
+            metadata
+                .and_then(|value| value.get("plan"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    state
+                        .config
+                        .stripe
+                        .as_ref()
+                        .and_then(|s| s.product_id.as_deref())
+                }),
+        );
+        let billing_cycle = canonical_billing_cycle(
+            metadata
+                .and_then(|value| value.get("billing_cycle"))
+                .and_then(Value::as_str),
+        );
+        let seats = metadata
+            .and_then(|value| value.get("seats"))
+            .and_then(Value::as_str)
+            .and_then(|value| value.parse::<i32>().ok())
+            .filter(|seats| (1..=200).contains(seats))
+            .unwrap_or_else(|| seats_for_plan(&plan));
         sqlx::query(
             "INSERT INTO subscriptions
-                (id, company_id, plan, status, seats, period_start, period_end,
+                (id, company_id, plan, status, seats, billing_cycle, period_start, period_end,
                  cancel_at_period_end, stripe_subscription_id)
-             VALUES ($1, $2, 'SENTINEL-LEDGER-EQUIPO', 'activa', 10, NOW(), $3, FALSE, $4)
+             VALUES ($1, $2, $3, 'activa', $4, $5, NOW(), $6, FALSE, $7)
              ON CONFLICT (stripe_subscription_id) DO UPDATE
-             SET status = 'activa', cancel_at_period_end = FALSE,
+             SET plan = EXCLUDED.plan, billing_cycle = EXCLUDED.billing_cycle,
+                 seats = EXCLUDED.seats, status = 'activa', cancel_at_period_end = FALSE,
                  period_end = GREATEST(subscriptions.period_end, EXCLUDED.period_end)",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(&company_id)
+        .bind(&plan)
+        .bind(seats)
+        .bind(billing_cycle)
         .bind(period_end)
         .bind(&subscription_id)
         .execute(&state.pool)
@@ -224,31 +253,52 @@ async fn handle_subscription_event(
         .get("cancel_at_period_end")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let seats = object
-        .get("items")
-        .and_then(|items| items.get("data"))
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(|item| i64_field(item, "quantity"))
-        .map(|quantity| quantity.clamp(1, 1000) as i32)
-        .unwrap_or(10);
-    let plan = state
-        .config
-        .stripe
-        .as_ref()
-        .and_then(|stripe| stripe.product_id.clone())
-        .unwrap_or_else(|| "SENTINEL-LEDGER-EQUIPO".to_string());
+    let metadata = object.get("metadata");
+    let plan = canonical_plan(
+        metadata
+            .and_then(|value| value.get("plan"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                state
+                    .config
+                    .stripe
+                    .as_ref()
+                    .and_then(|s| s.product_id.as_deref())
+            }),
+    );
+    let billing_cycle = canonical_billing_cycle(
+        metadata
+            .and_then(|value| value.get("billing_cycle"))
+            .and_then(Value::as_str),
+    );
+    let metadata_seats = metadata
+        .and_then(|value| value.get("seats"))
+        .and_then(Value::as_str)
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|seats| (1..=200).contains(seats));
+    let seats = metadata_seats.unwrap_or_else(|| {
+        object
+            .get("items")
+            .and_then(|items| items.get("data"))
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| i64_field(item, "quantity"))
+            .filter(|quantity| *quantity > 1)
+            .map(|quantity| quantity.clamp(1, 200) as i32)
+            .unwrap_or_else(|| seats_for_plan(&plan))
+    });
 
     sqlx::query(
         "INSERT INTO subscriptions
-            (id, company_id, plan, status, seats, period_start, period_end,
+            (id, company_id, plan, status, seats, billing_cycle, period_start, period_end,
              cancel_at_period_end, stripe_subscription_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (stripe_subscription_id) DO UPDATE
          SET company_id = EXCLUDED.company_id,
              plan = EXCLUDED.plan,
              status = EXCLUDED.status,
              seats = EXCLUDED.seats,
+             billing_cycle = EXCLUDED.billing_cycle,
              period_start = EXCLUDED.period_start,
              period_end = EXCLUDED.period_end,
              cancel_at_period_end = EXCLUDED.cancel_at_period_end",
@@ -258,6 +308,7 @@ async fn handle_subscription_event(
     .bind(&plan)
     .bind(&status)
     .bind(seats)
+    .bind(billing_cycle)
     .bind(period_start)
     .bind(period_end)
     .bind(cancel_at_period_end)

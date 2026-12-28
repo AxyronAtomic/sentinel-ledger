@@ -52,3 +52,93 @@ document.getElementById('register-form').addEventListener('submit', async functi
     button.disabled = false;
   }
 });
+
+
+function showSection(id) {
+  const details = document.getElementById(id);
+  if (!details) return;
+  details.hidden = false;
+  details.open = true;
+}
+
+const params = new URLSearchParams(window.location.search);
+const inviteToken = params.get('invite_token');
+const resetToken = params.get('reset_token');
+
+if (inviteToken) {
+  showSection('invite-details');
+} else if (resetToken) {
+  showSection('reset-details');
+}
+
+document.getElementById('forgot-form').addEventListener('submit', async function (event) {
+  event.preventDefault();
+  const errorBox = document.getElementById('forgot-error');
+  const messageBox = document.getElementById('forgot-message');
+  const button = document.getElementById('forgot-submit');
+  errorBox.textContent = '';
+  messageBox.textContent = '';
+  button.disabled = true;
+  try {
+    const result = await submitJson('/api/auth/forgot-password', {
+      email: document.getElementById('forgot-email').value
+    });
+    if (result.reset_url) {
+      messageBox.textContent = 'Enlace de recuperación (válido 1 hora): ';
+      const link = document.createElement('a');
+      link.href = result.reset_url;
+      link.textContent = result.reset_url;
+      messageBox.appendChild(link);
+    } else {
+      messageBox.textContent = 'Si el email está registrado, recibirás instrucciones para restablecer tu contraseña.';
+    }
+  } catch (error) {
+    errorBox.textContent = error.message || 'No se pudo solicitar la recuperación';
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('reset-form').addEventListener('submit', async function (event) {
+  event.preventDefault();
+  const errorBox = document.getElementById('reset-error');
+  const messageBox = document.getElementById('reset-message');
+  const button = document.getElementById('reset-submit');
+  errorBox.textContent = '';
+  messageBox.textContent = '';
+  button.disabled = true;
+  try {
+    const token = new URLSearchParams(window.location.search).get('reset_token') || resetToken;
+    await submitJson('/api/auth/reset-password', {
+      token: token,
+      password: document.getElementById('reset-password').value
+    });
+    messageBox.textContent = 'Contraseña actualizada. Ya puedes iniciar sesión.';
+    document.getElementById('login-email').focus();
+  } catch (error) {
+    errorBox.textContent = error.message || 'No se pudo restablecer la contraseña';
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('accept-invite-form').addEventListener('submit', async function (event) {
+  event.preventDefault();
+  const errorBox = document.getElementById('invite-error');
+  const button = document.getElementById('invite-submit');
+  errorBox.textContent = '';
+  button.disabled = true;
+  try {
+    const token = new URLSearchParams(window.location.search).get('invite_token') || inviteToken;
+    await submitJson('/api/auth/accept-invitation', {
+      token: token,
+      name: document.getElementById('invite-name').value,
+      password: document.getElementById('invite-password').value
+    });
+    window.location.replace('/');
+  } catch (error) {
+    errorBox.textContent = error.message || 'No se pudo aceptar la invitación';
+  } finally {
+    button.disabled = false;
+  }
+});

@@ -20,7 +20,7 @@ pub async fn list_subscriptions(
     Extension(tenant): Extension<TenantContext>,
 ) -> AppResult<Json<Vec<Subscription>>> {
     let rows = sqlx::query_as::<_, SubscriptionRow>(
-        "SELECT id, company_id, plan, status, seats, period_end, cancel_at_period_end
+        "SELECT id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end
          FROM subscriptions WHERE company_id = $1 ORDER BY created_at DESC",
     )
     .bind(&tenant.company_id)
@@ -67,7 +67,7 @@ pub async fn apply_subscription_action(
                 "UPDATE subscriptions
                  SET status = 'activa', seats = $1, period_end = $2, cancel_at_period_end = FALSE
                  WHERE id = $3
-                 RETURNING id, company_id, plan, status, seats, period_end, cancel_at_period_end",
+                 RETURNING id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end",
             )
             .bind(seats)
             .bind(far_future())
@@ -84,7 +84,7 @@ pub async fn apply_subscription_action(
                 "INSERT INTO subscriptions
                     (id, company_id, plan, status, seats, period_start, period_end, cancel_at_period_end)
                  VALUES ($1, $2, 'SENTINEL-LEDGER-EQUIPO', 'activa', $3, NOW(), $4, FALSE)
-                 RETURNING id, company_id, plan, status, seats, period_end, cancel_at_period_end",
+                 RETURNING id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end",
             )
             .bind(&id)
             .bind(&company_id)
@@ -105,7 +105,7 @@ pub async fn apply_subscription_action(
                 "UPDATE subscriptions
                  SET status = 'activa', period_end = $1, cancel_at_period_end = FALSE
                  WHERE id = $2
-                 RETURNING id, company_id, plan, status, seats, period_end, cancel_at_period_end",
+                 RETURNING id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end",
             )
             .bind(far_future())
             .bind(&existing.id)
@@ -117,7 +117,7 @@ pub async fn apply_subscription_action(
                 "UPDATE subscriptions
                  SET status = 'cancelada', cancel_at_period_end = TRUE
                  WHERE id = $1
-                 RETURNING id, company_id, plan, status, seats, period_end, cancel_at_period_end",
+                 RETURNING id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end",
             )
             .bind(&existing.id)
             .fetch_one(&state.pool)
@@ -132,7 +132,7 @@ pub async fn apply_subscription_action(
             }
             sqlx::query_as::<_, SubscriptionRow>(
                 "UPDATE subscriptions SET seats = $1 WHERE id = $2
-                 RETURNING id, company_id, plan, status, seats, period_end, cancel_at_period_end",
+                 RETURNING id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end",
             )
             .bind(seats)
             .bind(&existing.id)
@@ -142,7 +142,7 @@ pub async fn apply_subscription_action(
         "vencer" => {
             sqlx::query_as::<_, SubscriptionRow>(
                 "UPDATE subscriptions SET status = 'vencida' WHERE id = $1
-                 RETURNING id, company_id, plan, status, seats, period_end, cancel_at_period_end",
+                 RETURNING id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end",
             )
             .bind(&existing.id)
             .fetch_one(&state.pool)

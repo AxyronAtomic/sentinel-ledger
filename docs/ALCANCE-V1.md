@@ -25,6 +25,10 @@ y decisión y distinguir hechos de hipótesis.
 - Exportación y registro de decisiones en CSV y Excel.
 - Ingesta idempotente de alertas SIEM/EDR mediante API key y contrato JSON
   normalizado.
+- Checkout Stripe multi-plan (mensual/anual), invitaciones de usuarios y
+  recuperación de contraseña.
+- Exportaciones programadas diarias, semanales o mensuales en CSV/Excel para
+  plan Empresa y Corporativo.
 - Resúmenes de IA con hechos, hipótesis y datos faltantes.
 - Estado visible cuando el servicio de IA no responde.
 - Tres planes publicados: Equipo (USD 99/mes), Empresa (USD 299/mes) y
@@ -37,6 +41,8 @@ y decisión y distinguir hechos de hipótesis.
 - Conectores empaquetados para cada SIEM/EDR; la integración inicial es por
   API normalizada (`POST /api/integrations/events`).
 - Conexión directa a correo o infraestructura real sin pasar por la API.
+- Envío automático de correos de invitación o recuperación (hoy el enlace se
+  comparte manualmente; en producción falta proveedor de correo).
 - Ejecución de acciones de contención.
 - Contención automática o remediación.
 - Integración comercial con AXYRON Atomic Platform en la primera versión.

@@ -66,6 +66,8 @@ aprobado. El lanzamiento permanece bloqueado por requisitos operativos sin cumpl
 
 - falta configurar Stripe de producción, copias de seguridad y facturación fiscal;
 - falta definir canal y horario de soporte real y completar revisión de privacidad;
+- falta integrar proveedor de correo para invitaciones y recuperación de contraseña
+  (hoy el enlace se comparte manualmente; `EXPOSE_RESET_LINKS` solo en desarrollo);
 - falta ejecutar la medición de costos de IA para decidir si se ofrece como add-on;
 - las decisiones de precio, roles, integración y exportación ya están tomadas en
   [DECISIONES-PRODUCTO.md](DECISIONES-PRODUCTO.md).

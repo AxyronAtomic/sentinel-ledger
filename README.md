@@ -216,6 +216,20 @@ réplicas; si no se define `REDIS_URL` la app usa el limitador local.
 - **Roles**: `lector`, `analista`, `aprobador` y `administrador`; aprobación de
   propuestas separada de facturación/usuarios; gestión vía `GET /api/users` y
   `PATCH /api/users/:id/role`.
+- **Checkout multi-plan**: `POST /api/billing/checkout` acepta
+  `{"plan":"equipo|empresa|corporativo","billing_cycle":"monthly|annual"}` y
+  crea la sesión Stripe con el precio del catálogo. Sin plan conserva el
+  comportamiento legado con `STRIPE_PRICE_ID`.
+- **Invitaciones y recuperación**: `POST /api/users/invitations`,
+  `GET/DELETE /api/users/invitations`, `POST /api/auth/accept-invitation`,
+  `POST /api/auth/forgot-password` y `POST /api/auth/reset-password`.
+  En desarrollo `EXPOSE_RESET_LINKS=true` devuelve el enlace; en producción
+  requiere un proveedor de correo.
+- **Exportaciones programadas**: `GET/POST /api/exports/schedules`,
+  `DELETE /api/exports/schedules/:id`, `POST /api/exports/schedules/:id/run`,
+  `GET /api/exports/schedules/:id/runs` y
+  `GET /api/exports/runs/:id/download`. Requieren plan Empresa o Corporativo
+  activo y un worker en segundo plano que genera los archivos al vencer.
 - **SIEM/EDR**: ingesta normalizada e idempotente mediante
   `POST /api/integrations/events` con API key (`sl_...`); sin conectores
   empaquetados ni ejecución de contención.

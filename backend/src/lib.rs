@@ -60,6 +60,14 @@ pub fn app(state: AppState) -> Router {
         .route("/api/users/me", get(auth::routes::me))
         .route("/api/users", get(users::list_users))
         .route("/api/users/:id/role", patch(users::update_user_role))
+        .route(
+            "/api/users/invitations",
+            get(users::list_invitations).post(users::create_invitation),
+        )
+        .route(
+            "/api/users/invitations/:id",
+            axum::routing::delete(users::revoke_invitation),
+        )
         .route("/api/context", get(portal::get_context))
         .route(
             "/api/incidents",
@@ -120,6 +128,20 @@ pub fn app(state: AppState) -> Router {
             "/api/integrations/events",
             get(integrations::list_events).post(integrations::ingest_event),
         )
+        .route(
+            "/api/exports/schedules",
+            get(exports::list_schedules).post(exports::create_schedule),
+        )
+        .route(
+            "/api/exports/schedules/:id",
+            axum::routing::delete(exports::delete_schedule),
+        )
+        .route(
+            "/api/exports/schedules/:id/run",
+            post(exports::run_schedule_now),
+        )
+        .route("/api/exports/schedules/:id/runs", get(exports::list_runs))
+        .route("/api/exports/runs/:id/download", get(exports::download_run))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::middleware::require_auth,
@@ -128,6 +150,18 @@ pub fn app(state: AppState) -> Router {
     let auth_public = Router::new()
         .route("/api/auth/register", post(auth::routes::register))
         .route("/api/auth/login", post(auth::routes::login))
+        .route(
+            "/api/auth/accept-invitation",
+            post(auth::routes::accept_invitation),
+        )
+        .route(
+            "/api/auth/forgot-password",
+            post(auth::routes::forgot_password),
+        )
+        .route(
+            "/api/auth/reset-password",
+            post(auth::routes::reset_password),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security::rate_limit::limit_auth,

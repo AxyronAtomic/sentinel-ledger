@@ -71,29 +71,77 @@ impl<'a> StripeClient<'a> {
         customer_id: &str,
         company_id: &str,
         base_url: &str,
+        plan: Option<&crate::models::CheckoutPlan>,
     ) -> AppResult<CheckoutSessionResponse> {
-        let price_id = self
-            .config
-            .price_id
-            .as_deref()
-            .ok_or_else(|| AppError::service_unavailable("STRIPE_PRICE_ID no configurado"))?;
         let success_url = format!("{}/portal?checkout=success", base_url.trim_end_matches('/'));
         let cancel_url = format!("{}/portal?checkout=cancel", base_url.trim_end_matches('/'));
-        let form = [
-            ("mode", "subscription".to_string()),
-            ("customer", customer_id.to_string()),
-            ("client_reference_id", company_id.to_string()),
-            ("line_items[0][price]", price_id.to_string()),
-            ("line_items[0][quantity]", "1".to_string()),
-            ("success_url", success_url),
-            ("cancel_url", cancel_url),
-            ("metadata[company_id]", company_id.to_string()),
+        let mut form: Vec<(String, String)> = vec![
+            ("mode".to_string(), "subscription".to_string()),
+            ("customer".to_string(), customer_id.to_string()),
+            ("client_reference_id".to_string(), company_id.to_string()),
+            ("line_items[0][quantity]".to_string(), "1".to_string()),
+            ("success_url".to_string(), success_url),
+            ("cancel_url".to_string(), cancel_url),
+            ("metadata[company_id]".to_string(), company_id.to_string()),
             (
-                "subscription_data[metadata][company_id]",
+                "subscription_data[metadata][company_id]".to_string(),
                 company_id.to_string(),
             ),
-            ("allow_promotion_codes", "true".to_string()),
+            ("allow_promotion_codes".to_string(), "true".to_string()),
         ];
+        let (plan_sku, billing_cycle, seats) = if let Some(plan) = plan {
+            form.push((
+                "line_items[0][price_data][currency]".to_string(),
+                "usd".to_string(),
+            ));
+            form.push((
+                "line_items[0][price_data][unit_amount]".to_string(),
+                plan.amount_cents.to_string(),
+            ));
+            form.push((
+                "line_items[0][price_data][product_data][name]".to_string(),
+                format!(
+                    "{} ({})",
+                    plan.name,
+                    if plan.billing_cycle == "annual" {
+                        "anual"
+                    } else {
+                        "mensual"
+                    }
+                ),
+            ));
+            form.push((
+                "line_items[0][price_data][recurring][interval]".to_string(),
+                plan.interval.to_string(),
+            ));
+            (plan.sku.clone(), plan.billing_cycle.clone(), plan.seats)
+        } else {
+            let price_id =
+                self.config.price_id.as_deref().ok_or_else(|| {
+                    AppError::service_unavailable("STRIPE_PRICE_ID no configurado")
+                })?;
+            form.push(("line_items[0][price]".to_string(), price_id.to_string()));
+            (
+                self.config
+                    .product_id
+                    .clone()
+                    .unwrap_or_else(|| "SENTINEL-LEDGER-EQUIPO".to_string()),
+                "monthly".to_string(),
+                10,
+            )
+        };
+        form.push(("metadata[plan]".to_string(), plan_sku.clone()));
+        form.push(("metadata[billing_cycle]".to_string(), billing_cycle.clone()));
+        form.push(("metadata[seats]".to_string(), seats.to_string()));
+        form.push(("subscription_data[metadata][plan]".to_string(), plan_sku));
+        form.push((
+            "subscription_data[metadata][billing_cycle]".to_string(),
+            billing_cycle,
+        ));
+        form.push((
+            "subscription_data[metadata][seats]".to_string(),
+            seats.to_string(),
+        ));
         let response = self
             .http
             .post(self.endpoint("checkout/sessions"))

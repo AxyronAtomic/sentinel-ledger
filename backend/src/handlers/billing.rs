@@ -1,11 +1,14 @@
 use crate::{
     auth::TenantContext,
     error::{AppError, AppResult},
-    models::{Invoice, PaymentAction, PaymentEvent, PaymentIntent},
+    models::{
+        resolve_checkout_plan, CheckoutRequest, Invoice, PaymentAction, PaymentEvent, PaymentIntent,
+    },
     services::stripe::StripeClient,
     AppState,
 };
 use axum::{
+    body::Bytes,
     extract::{Path, State},
     Extension, Json,
 };
@@ -165,6 +168,7 @@ pub async fn apply_payment(
 pub async fn create_checkout(
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
+    body: Bytes,
 ) -> AppResult<Json<serde_json::Value>> {
     if !tenant.can_manage_company() {
         return Err(AppError::forbidden("se requiere rol administrador"));
@@ -174,11 +178,48 @@ pub async fn create_checkout(
         .stripe
         .as_ref()
         .ok_or_else(|| AppError::service_unavailable("Stripe no está configurado"))?;
-    if stripe_config.price_id.is_none() {
-        return Err(AppError::service_unavailable(
-            "STRIPE_PRICE_ID no configurado",
-        ));
-    }
+    let payload: CheckoutRequest = if body.is_empty() {
+        CheckoutRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| AppError::bad_request("JSON de checkout inválido"))?
+    };
+    let selected_plan = match payload
+        .plan
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(plan_name) => {
+            let cycle = payload
+                .billing_cycle
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or("monthly");
+            let resolved = resolve_checkout_plan(plan_name, cycle).ok_or_else(|| {
+                AppError::bad_request(
+                    "plan o ciclo inválido; usa equipo, empresa o corporativo con monthly/annual",
+                )
+            })?;
+            Some(resolved)
+        }
+        None => {
+            if payload
+                .billing_cycle
+                .as_deref()
+                .is_some_and(|cycle| !cycle.trim().is_empty())
+            {
+                return Err(AppError::bad_request("billing_cycle requiere indicar plan"));
+            }
+            if stripe_config.price_id.is_none() {
+                return Err(AppError::service_unavailable(
+                    "STRIPE_PRICE_ID no configurado",
+                ));
+            }
+            None
+        }
+    };
     let client = StripeClient::new(&state.http, stripe_config);
 
     let company: Option<(String, Option<String>)> =
@@ -205,11 +246,19 @@ pub async fn create_checkout(
     };
 
     let session = client
-        .create_checkout_session(&customer_id, &tenant.company_id, &state.config.base_url)
+        .create_checkout_session(
+            &customer_id,
+            &tenant.company_id,
+            &state.config.base_url,
+            selected_plan.as_ref(),
+        )
         .await?;
     Ok(Json(serde_json::json!({
         "id": session.id,
         "url": session.url,
         "checkout_url": session.url,
+        "plan": selected_plan.as_ref().map(|plan| plan.sku.clone()),
+        "billing_cycle": selected_plan.as_ref().map(|plan| plan.billing_cycle.clone()),
+        "amount_usd": selected_plan.as_ref().map(|plan| plan.amount_cents as f64 / 100.0),
     })))
 }
