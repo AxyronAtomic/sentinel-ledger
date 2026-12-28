@@ -62,6 +62,9 @@ pub const TABLES: &[&str] = &[
     "metric_samples",
     "playbooks",
     "playbook_runs",
+    "discovery_scans",
+    "snmp_targets",
+    "collector_bindings",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];

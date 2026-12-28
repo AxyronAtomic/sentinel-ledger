@@ -29,6 +29,7 @@ pub mod scim;
 pub mod search;
 pub mod secops;
 pub mod secops_advanced;
+pub mod secops_collectors;
 pub mod security_api;
 pub mod sso;
 pub mod subscriptions;

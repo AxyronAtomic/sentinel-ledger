@@ -469,6 +469,62 @@ pub async fn openapi_json() -> Json<Value> {
         "Ingestar métricas SNMP/NetFlow",
         true,
     );
+    add(
+        "/api/discovery/scans",
+        "get",
+        "Listar escaneos de descubrimiento",
+        true,
+    );
+    add(
+        "/api/discovery/scans",
+        "post",
+        "Lanzar escaneo controlado de rango privado",
+        true,
+    );
+    add(
+        "/api/discovery/scans/:id",
+        "get",
+        "Consultar escaneo de descubrimiento",
+        true,
+    );
+    add(
+        "/api/collectors/status",
+        "get",
+        "Estado de colectores SNMP/NetFlow",
+        true,
+    );
+    add("/api/collectors/snmp", "get", "Listar objetivos SNMP", true);
+    add("/api/collectors/snmp", "post", "Crear objetivo SNMP", true);
+    add(
+        "/api/collectors/snmp/:id",
+        "delete",
+        "Eliminar objetivo SNMP",
+        true,
+    );
+    add(
+        "/api/collectors/snmp/:id/poll",
+        "post",
+        "Consultar objetivo SNMP ahora",
+        true,
+    );
+    add(
+        "/api/collectors/netflow/bindings",
+        "get",
+        "Listar bindings NetFlow",
+        true,
+    );
+    add(
+        "/api/collectors/netflow/bindings",
+        "post",
+        "Crear binding NetFlow por IP exportadora",
+        true,
+    );
+    add(
+        "/api/collectors/netflow/bindings/:id",
+        "delete",
+        "Eliminar binding NetFlow",
+        true,
+    );
     add("/api/ueba/anomalies", "get", "Anomalías UEBA", true);
     add("/api/ueba/analyze", "post", "Generar incidentes UEBA", true);
     add("/api/playbooks", "get", "Listar playbooks SOAR", true);

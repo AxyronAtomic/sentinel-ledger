@@ -353,6 +353,7 @@ pub async fn me(
         company,
         custom_role_id: user.custom_role_id,
         two_factor_enabled,
+        permissions: tenant.permissions.clone(),
         created_at: user.created_at,
     }))
 }

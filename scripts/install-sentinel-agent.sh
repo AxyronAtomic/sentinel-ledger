@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Instalador del agente ligero Linux como servicio systemd.
+# Uso: sudo ./install-sentinel-agent.sh --server https://sentinel.example --token agt_... [--live]
+set -euo pipefail
+
+SERVER_URL=""
+TOKEN=""
+LIVE=0
+INTERVAL=30
+SERVER_IP=""
+ENV_FILE="/etc/sentinel-agent/agent.env"
+SERVICE_NAME="sentinel-agent"
+BIN_PATH="/usr/local/bin/sentinel-agent"
+UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
+
+usage() {
+  cat <<'USAGE'
+Uso: install-sentinel-agent.sh --server URL --token agt_... [opciones]
+  --server URL        URL base de Sentinel Ledger (https://... en producción)
+  --token TOKEN       Token de agente del activo (agt_...)
+  --live              Ejecutar acciones reales (firewall/aislamiento/kill); por defecto simulación
+  --interval SECS     Intervalo de check-in en segundos (por defecto 30)
+  --server-ip IP      IP del servidor que se conserva al aislar el host
+  --env-file PATH     Ruta del archivo de entorno (por defecto /etc/sentinel-agent/agent.env)
+  -h, --help          Mostrar ayuda
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server) SERVER_URL="${2:-}"; shift 2 ;;
+    --token) TOKEN="${2:-}"; shift 2 ;;
+    --live) LIVE=1; shift ;;
+    --interval) INTERVAL="${2:-}"; shift 2 ;;
+    --server-ip) SERVER_IP="${2:-}"; shift 2 ;;
+    --env-file) ENV_FILE="${2:-}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Argumento desconocido: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+if [ -z "$SERVER_URL" ] || [ -z "$TOKEN" ]; then
+  echo "--server y --token son obligatorios" >&2
+  usage >&2
+  exit 2
+fi
+case "$SERVER_URL" in
+  http://*|https://*) ;;
+  *) echo "--server debe empezar por http:// o https://" >&2; exit 2 ;;
+esac
+if ! [[ "$INTERVAL" =~ ^[0-9]+$ ]] || [ "$INTERVAL" -lt 5 ]; then
+  echo "--interval debe ser un entero >= 5" >&2
+  exit 2
+fi
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Ejecuta este instalador como root (sudo)" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_AGENT="$SCRIPT_DIR/sentinel-agent.sh"
+SRC_UNIT="$SCRIPT_DIR/sentinel-agent.service"
+[ -f "$SRC_AGENT" ] || { echo "No se encontró $SRC_AGENT" >&2; exit 1; }
+[ -f "$SRC_UNIT" ] || { echo "No se encontró $SRC_UNIT" >&2; exit 1; }
+
+install -d -m 0755 "$(dirname "$ENV_FILE")"
+umask 077
+{
+  printf 'SENTINEL_URL=%s\n' "$SERVER_URL"
+  printf 'AGENT_TOKEN=%s\n' "$TOKEN"
+  printf 'SENTINEL_AGENT_INTERVAL=%s\n' "$INTERVAL"
+  printf 'SENTINEL_AGENT_LIVE=%s\n' "$LIVE"
+  printf 'SENTINEL_AGENT_STATE_DIR=/var/lib/sentinel-agent\n'
+  if [ -n "$SERVER_IP" ]; then
+    printf 'SENTINEL_SERVER_IP=%s\n' "$SERVER_IP"
+  fi
+} > "$ENV_FILE"
+chmod 0600 "$ENV_FILE"
+
+install -m 0755 "$SRC_AGENT" "$BIN_PATH"
+install -m 0644 "$SRC_UNIT" "$UNIT_PATH"
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+  systemctl enable --now "$SERVICE_NAME"
+  systemctl --no-pager --full status "$SERVICE_NAME" || true
+  echo "Agente instalado y activo. Modo: $([ "$LIVE" = "1" ] && echo LIVE || echo simulación)"
+else
+  echo "systemd no está activo en este entorno; archivos instalados."
+  echo "Inicia manualmente: $BIN_PATH"
+fi
+echo "Configuración: $ENV_FILE (0600)"

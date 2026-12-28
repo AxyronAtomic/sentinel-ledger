@@ -11,7 +11,18 @@
 #   SENTINEL_SERVER_IP        IP del servidor Sentinel que se conserva al aislar
 #
 # Uso: AGENT_TOKEN=agt_... SENTINEL_URL=https://sentinel.example ./sentinel-agent.sh [--once]
+# La configuración también puede residir en /etc/sentinel-agent/agent.env
+# (SENTINEL_AGENT_ENV_FILE); el instalador systemd la crea con permisos 0600.
 set -euo pipefail
+
+SENTINEL_AGENT_VERSION="1.1.0"
+ENV_FILE="${SENTINEL_AGENT_ENV_FILE:-/etc/sentinel-agent/agent.env}"
+if [ -z "${AGENT_TOKEN:-}" ] && [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
 
 SENTINEL_URL="${SENTINEL_URL:-http://127.0.0.1:3000}"
 SENTINEL_URL="${SENTINEL_URL%/}"
@@ -25,8 +36,12 @@ ONCE=0
 for arg in "$@"; do
   case "$arg" in
     --once) ONCE=1 ;;
+    --version)
+      echo "sentinel-agent $SENTINEL_AGENT_VERSION"
+      exit 0
+      ;;
     -h|--help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      awk 'NR == 1 { next } /^#/ { line = $0; if (line ~ /^# /) print substr(line, 3); else print substr(line, 2); next } { exit }' "$0"
       exit 0
       ;;
     *)
@@ -40,13 +55,18 @@ if [ -z "${AGENT_TOKEN:-}" ]; then
   echo "AGENT_TOKEN es obligatorio (token agt_... del activo)" >&2
   exit 2
 fi
-
 mkdir -p "$SENTINEL_AGENT_STATE_DIR"
 LOG_FILE="$SENTINEL_AGENT_STATE_DIR/agent.log"
 
 log() {
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$LOG_FILE" >&2
 }
+
+if [ "$SENTINEL_AGENT_LIVE" = "1" ]; then
+  log "agente $SENTINEL_AGENT_VERSION en modo LIVE (acciones reales sobre el host)"
+else
+  log "agente $SENTINEL_AGENT_VERSION en modo simulación (SENTINEL_AGENT_LIVE=0)"
+fi
 
 json_escape() {
   python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"

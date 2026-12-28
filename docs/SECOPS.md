@@ -18,7 +18,14 @@
   AGENT_TOKEN=agt_... SENTINEL_URL=https://sentinel.example \
     SENTINEL_AGENT_LIVE=1 SENTINEL_SERVER_IP=203.0.113.10 ./scripts/sentinel-agent.sh
   ```
-- Variables: `SENTINEL_URL`, `AGENT_TOKEN`, `SENTINEL_AGENT_INTERVAL`, `SENTINEL_AGENT_LIVE`, `SENTINEL_AGENT_STATE_DIR`, `SENTINEL_SERVER_IP`.
+- Variables: `SENTINEL_URL`, `AGENT_TOKEN`, `SENTINEL_AGENT_INTERVAL`, `SENTINEL_AGENT_LIVE`, `SENTINEL_AGENT_STATE_DIR`, `SENTINEL_SERVER_IP`, `SENTINEL_AGENT_ENV_FILE`.
+- **Servicio systemd**: `scripts/sentinel-agent.service` y `scripts/install-sentinel-agent.sh` instalan el agente en `/usr/local/bin/sentinel-agent`, guardan la configuración en `/etc/sentinel-agent/agent.env` (permisos `0600`), habilitan `sentinel-agent.service` con `Restart=always` y estado en `/var/lib/sentinel-agent`. Ejemplo:
+  ```bash
+  sudo ./scripts/install-sentinel-agent.sh --server https://sentinel.example \
+    --token agt_... --server-ip 203.0.113.10 --interval 30
+  # añade --live para ejecución real de firewall/aislamiento
+  ```
+- `./scripts/sentinel-agent.sh --version` informa la versión del agente; `--help` muestra variables y uso.
 
 ## 2. Detección
 - Reglas propias (`GET/POST/DELETE /api/detection-rules`) con `event_type`, campo (columnas de telemetría o `raw.*`), operador (`contains`, `equals`, `prefix`, `suffix`, `regex`, `gt`, `lt`), severidad y técnica MITRE.
@@ -57,8 +64,17 @@
 - La telemetría se cruza contra IoCs activos y genera incidentes `[IOC]` con contención automática.
 
 ## 8. Descubrimiento de activos y métricas
-- Activos descubiertos por agente o manual: `GET/POST /api/discovery/assets`; promoción a activo inventariado con token de agente: `POST /api/discovery/assets/:id/promote`.
-- Muestras de métricas batch (`snmp`, `netflow`, `agent`, etc.): `POST /api/metrics/samples`; consulta con filtros: `GET /api/metrics/samples`.
+- Activos descubiertos por agente, manual, escaneo, SNMP o NetFlow: `GET/POST /api/discovery/assets`; promoción a activo inventariado con token de agente: `POST /api/discovery/assets/:id/promote`.
+- **Escaneo activo controlado**: `POST /api/discovery/scans` con `cidr` (IPv4 privado/loopback/link-local/CGNAT, prefijo `/24` a `/32`, máximo 256 hosts) y `ports` (hasta 16; por defecto 22,80,443,445,3389,161). Se rechazan rangos públicos, se limita la concurrencia (64 conexiones TCP con timeout de 350 ms) y el worker `discovery.scan` ejecuta el escaneo en segundo plano. Resultados y estado en `GET /api/discovery/scans` y `GET /api/discovery/scans/:id`; los hosts con puertos abiertos se registran como activos descubiertos (`source=scan`) y generan la métrica `open_ports`.
+- **Poller SNMP v2c**: `GET/POST /api/collectors/snmp`, `DELETE /api/collectors/snmp/:id` (administración) y `POST /api/collectors/snmp/:id/poll` (consulta inmediata). La community se guarda cifrada con `ENCRYPTION_KEY`/`JWT_SECRET` y nunca se devuelve en las respuestas (solo `community_set=true`). El poller hace SNMP GET UDP de `sysDescr`, `sysName` y `sysUpTime` (puerto 161 por defecto), inserta métricas `snmp_up` y `sysUpTime_seconds` (`source=snmp`) y registra el activo descubierto con el `sysName`. El job `snmp.poll` consulta cada minuto los objetivos vencidos según `interval_seconds` (mínimo 30 s). Soporta únicamente SNMP v2c y el grupo `system` (no SNMPv3, traps ni recorrido de tablas/interfaces).
+- **Colector NetFlow UDP**: se activa con `NETFLOW_LISTEN` (por ejemplo `0.0.0.0:2055`). Acepta NetFlow v5 y v9 (plantillas básicas y campos estándar IPv4/puertos/protocolo/bytes/paquetes/TCP flags; no IPFIX, sFlow ni campos de longitud variable). Cada paquete se asocia a una empresa mediante `collector_bindings` (`GET/POST /api/collectors/netflow/bindings`, `DELETE /api/collectors/netflow/bindings/:id`) usando la IP exportadora, o mediante `NETFLOW_DEFAULT_COMPANY_ID` como respaldo. Inserta muestras `netflow_bytes` y `netflow_packets` (`source=netflow`) con etiquetas de flujo y registra IPs privadas descubiertas (`source=netflow`). Estado resumido: `GET /api/collectors/status`.
+- Muestras de métricas batch (`snmp`, `netflow`, `agent`, `scan`, etc.): `POST /api/metrics/samples` (máx. 500); consulta con filtros: `GET /api/metrics/samples`.
+
+## 8.1 Interfaz SOC por roles
+- `/api/users/me` incluye `permissions` para que la UI adapte los controles disponibles.
+- El panel SOC es visible para todos los usuarios autenticados en modo lectura; los formularios y acciones de escritura (remediación, descubrimiento, hunting, feeds, Sigma, playbooks, UEBA, custodia forense, escaneo) requieren `incidents.write`.
+- Las aprobaciones/rechazos de ejecuciones de playbook requieren `proposals.approve`; los botones aparecen solo con ese permiso y el backend mantiene la validación atómica.
+- La configuración de colectores SNMP y bindings NetFlow requiere `company.manage`.
 
 ## 9. Hardening y remediación
 - Hallazgos por activo (`hardening_findings`) reportados por el agente o derivados de controles deshabilitados (firewall, antivirus, EDR).
@@ -86,3 +102,6 @@
 - UEBA es heurística estadística, no un modelo de ML entrenado; puede requerir ajuste según el volumen del tenant.
 - Los feeds aplican validación SSRF (HTTPS, bloqueo de hosts/resoluciones privadas en producción, sin redirecciones) pero dependen de la resolución DNS del entorno.
 - Las sondas de monitorización bloquean hosts privados en producción para evitar SSRF.
+- El escaneo activo solo admite rangos privados/loopback/link-local/CGNAT de hasta 256 hosts; no debe exponerse a usuarios no confiables y no descubre servicios UDP ni hace fingerprinting de versiones.
+- El colector NetFlow escucha UDP sin autenticación de transporte: en producción debe restringirse por firewall/red al segmento de exportadores y, preferiblemente, usar bindings explícitos por IP exportadora. El SNMP v2c usa community en claro en la red; para entornos que exijan SNMPv3 o cifrado de traps se requiere un colector externo.
+- La UI limita controles por permisos, pero la autorización efectiva siempre se aplica en el backend.

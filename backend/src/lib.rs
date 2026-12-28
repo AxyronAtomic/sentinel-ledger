@@ -278,6 +278,40 @@ pub fn app(state: AppState) -> Router {
             get(secops_advanced::list_metrics).post(secops_advanced::ingest_metrics),
         )
         .route(
+            "/api/discovery/scans",
+            get(secops_collectors::list_discovery_scans)
+                .post(secops_collectors::create_discovery_scan),
+        )
+        .route(
+            "/api/discovery/scans/:id",
+            get(secops_collectors::get_discovery_scan),
+        )
+        .route(
+            "/api/collectors/status",
+            get(secops_collectors::list_collector_status),
+        )
+        .route(
+            "/api/collectors/snmp",
+            get(secops_collectors::list_snmp_targets).post(secops_collectors::create_snmp_target),
+        )
+        .route(
+            "/api/collectors/snmp/:id",
+            axum::routing::delete(secops_collectors::delete_snmp_target),
+        )
+        .route(
+            "/api/collectors/snmp/:id/poll",
+            post(secops_collectors::poll_snmp_target_now),
+        )
+        .route(
+            "/api/collectors/netflow/bindings",
+            get(secops_collectors::list_netflow_bindings)
+                .post(secops_collectors::create_netflow_binding),
+        )
+        .route(
+            "/api/collectors/netflow/bindings/:id",
+            axum::routing::delete(secops_collectors::delete_netflow_binding),
+        )
+        .route(
             "/api/hardening/remediate",
             post(secops_advanced::remediate_hardening),
         )

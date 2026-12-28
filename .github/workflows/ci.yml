@@ -66,11 +66,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Comprobar JavaScript
+      - name: Comprobar JavaScript y scripts shell
         run: |
           node --check frontend/src/auth.js
           for file in frontend/static/*.js; do
             node --check "$file"
+          done
+          for file in scripts/*.sh; do
+            bash -n "$file"
           done
 
       - name: Esperar stripe-mock

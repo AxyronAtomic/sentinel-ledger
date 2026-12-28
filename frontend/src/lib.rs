@@ -404,13 +404,13 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <h3>Hardening y protección</h3>
   <div id="soc-hardening">Cargando...</div>
   <div class="actions">
-    <button type="button" id="soc-remediate-all" class="secondary">Solicitar remediación en activos con hallazgos</button>
+    <button type="button" id="soc-remediate-all" class="secondary" data-soc-perm="incidents.write">Solicitar remediación en activos con hallazgos</button>
   </div>
   <p id="soc-remediate-message" class="small" role="status"></p>
 </div>
 <div class="card">
   <h3>Descubrimiento de activos y métricas</h3>
-  <form id="soc-discovery-form" class="form-spaced">
+  <form id="soc-discovery-form" class="form-spaced" data-soc-perm="incidents.write">
     <label>IP
       <input type="text" id="soc-discovery-ip" placeholder="10.0.0.15" required />
     </label>
@@ -433,8 +433,59 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="soc-metrics-list">Cargando...</div>
 </div>
 <div class="card">
+  <h3>Colectores SNMP/NetFlow y escaneo de red</h3>
+  <div id="soc-collectors-status" class="small">Cargando estado de colectores...</div>
+  <form id="soc-scan-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>Rango privado (CIDR, máx. /24)
+      <input type="text" id="soc-scan-cidr" placeholder="192.168.1.0/24" required />
+    </label>
+    <label>Puertos (coma)
+      <input type="text" id="soc-scan-ports" value="22,80,443,445,3389,161" />
+    </label>
+    <button type="submit">Lanzar escaneo controlado</button>
+  </form>
+  <p id="soc-scan-message" class="small" role="status"></p>
+  <div class="actions">
+    <button type="button" id="soc-scan-refresh" class="secondary">Actualizar escaneos</button>
+  </div>
+  <div id="soc-scans-list">Cargando...</div>
+  <h4>Objetivos SNMP v2c (poller UDP/161)</h4>
+  <form id="soc-snmp-form" class="form-spaced" data-soc-perm="company.manage">
+    <label>Nombre
+      <input type="text" id="soc-snmp-name" placeholder="Switch core" required />
+    </label>
+    <label>Host
+      <input type="text" id="soc-snmp-host" placeholder="192.168.1.2" required />
+    </label>
+    <label>Puerto
+      <input type="number" id="soc-snmp-port" min="1" max="65535" value="161" />
+    </label>
+    <label>Community (se guarda cifrada)
+      <input type="password" id="soc-snmp-community" autocomplete="off" required />
+    </label>
+    <label>Intervalo (segundos)
+      <input type="number" id="soc-snmp-interval" min="30" max="86400" value="300" />
+    </label>
+    <button type="submit">Añadir objetivo SNMP</button>
+  </form>
+  <p id="soc-snmp-message" class="small" role="status"></p>
+  <div id="soc-snmp-list">Cargando...</div>
+  <h4>Bindings NetFlow (IP exportadora por empresa)</h4>
+  <form id="soc-netflow-form" class="form-spaced" data-soc-perm="company.manage">
+    <label>Nombre
+      <input type="text" id="soc-netflow-name" placeholder="Router borde" required />
+    </label>
+    <label>IP exportadora
+      <input type="text" id="soc-netflow-ip" placeholder="192.168.1.1" required />
+    </label>
+    <button type="submit">Añadir binding NetFlow</button>
+  </form>
+  <p id="soc-netflow-message" class="small" role="status"></p>
+  <div id="soc-netflow-list">Cargando...</div>
+</div>
+<div class="card">
   <h3>Hunting programado</h3>
-  <form id="soc-hunt-form" class="form-spaced">
+  <form id="soc-hunt-form" class="form-spaced" data-soc-perm="incidents.write">
     <label>Nombre
       <input type="text" id="soc-hunt-name" placeholder="Credential dumping" required />
     </label>
@@ -459,7 +510,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 </div>
 <div class="card">
   <h3>Feeds de inteligencia (STIX/MISP/CSV)</h3>
-  <form id="soc-feed-form" class="form-spaced">
+  <form id="soc-feed-form" class="form-spaced" data-soc-perm="incidents.write">
     <label>Nombre
       <input type="text" id="soc-feed-name" placeholder="Feeds C2" required />
     </label>
@@ -480,7 +531,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 </div>
 <div class="card">
   <h3>Playbooks SOAR y aprobaciones</h3>
-  <form id="soc-playbook-form" class="form-spaced">
+  <form id="soc-playbook-form" class="form-spaced" data-soc-perm="incidents.write">
     <label>Nombre
       <input type="text" id="soc-playbook-name" placeholder="Aislar activo comprometido" required />
     </label>
@@ -514,7 +565,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 </div>
 <div class="card">
   <h3>Detección Sigma y UEBA</h3>
-  <form id="soc-sigma-form" class="form-spaced">
+  <form id="soc-sigma-form" class="form-spaced" data-soc-perm="incidents.write">
     <label>Regla Sigma (YAML)
       <textarea id="soc-sigma-yaml" rows="7" placeholder="title: PowerShell cifrado&#10;logsource:&#10;  category: process_creation&#10;detection:&#10;  selection:&#10;    CommandLine|contains: '-enc'&#10;  condition: selection&#10;level: high"></textarea>
     </label>
@@ -522,8 +573,8 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   </form>
   <p id="soc-sigma-message" class="small" role="status"></p>
   <div class="actions">
-    <button type="button" id="soc-ueba-refresh" class="secondary">Analizar anomalías UEBA</button>
-    <button type="button" id="soc-ueba-incidents" class="secondary">Crear incidentes UEBA</button>
+    <button type="button" id="soc-ueba-refresh" class="secondary" data-soc-perm="incidents.write">Analizar anomalías UEBA</button>
+    <button type="button" id="soc-ueba-incidents" class="secondary" data-soc-perm="incidents.write">Crear incidentes UEBA</button>
   </div>
   <p id="soc-ueba-message" class="small" role="status"></p>
   <div id="soc-ueba-list">Cargando...</div>

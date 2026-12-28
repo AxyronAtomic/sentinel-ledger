@@ -51,6 +51,8 @@ fn config_with(database_url: String) -> Config {
         s3: None,
         billing_currency: "usd".to_string(),
         automatic_tax: false,
+        netflow_listen: None,
+        netflow_default_company: None,
     }
 }
 
@@ -7103,4 +7105,406 @@ async fn secops_advanced_playbooks_ueba_discovery_metrics_hunts_and_feeds_work()
         .unwrap()
         .iter()
         .all(|feed| feed["last_status"] == "ok"));
+}
+
+const SNMP_TEST_RESPONSE: [u8; 98] = [
+    48, 96, 2, 1, 1, 4, 6, 112, 117, 98, 108, 105, 99, 162, 83, 2, 1, 1, 2, 1, 0, 2, 1, 0, 48, 72,
+    48, 29, 6, 8, 43, 6, 1, 2, 1, 1, 1, 0, 4, 17, 76, 105, 110, 117, 120, 32, 116, 101, 115, 116,
+    32, 115, 119, 105, 116, 99, 104, 48, 21, 6, 8, 43, 6, 1, 2, 1, 1, 5, 0, 4, 9, 99, 111, 114,
+    101, 45, 116, 101, 115, 116, 48, 16, 6, 8, 43, 6, 1, 2, 1, 1, 3, 0, 67, 4, 0, 6, 151, 228,
+];
+
+#[tokio::test]
+async fn secops_collectors_discovery_scan_snmp_netflow_and_role_permissions_work() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state.clone());
+
+    // Permisos expuestos en /api/users/me para la UI SOC por roles.
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/users/me", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let analyst_me = json_body(res).await;
+    let analyst_perms: Vec<String> = analyst_me["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect();
+    assert!(analyst_perms.contains(&"incidents.write".to_string()));
+    assert!(!analyst_perms.contains(&"proposals.approve".to_string()));
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/users/me", None))
+        .await
+        .unwrap();
+    let admin_perms: Vec<String> = json_body(res).await["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect();
+    assert!(admin_perms.contains(&"company.manage".to_string()));
+    assert!(admin_perms.contains(&"proposals.approve".to_string()));
+
+    // Escaneo de descubrimiento: rangos públicos y excesivos se rechazan.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/discovery/scans",
+            Some(json!({"cidr": "8.8.8.0/24", "ports": [80]})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/discovery/scans",
+            Some(json!({"cidr": "10.0.0.0/16", "ports": [80]})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listen_port = listener.local_addr().unwrap().port();
+    let accept = tokio::spawn(async move {
+        let _ = listener.accept().await;
+    });
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/discovery/scans",
+            Some(json!({"cidr": "127.0.0.1/32", "ports": [listen_port]})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+    let scan = json_body(res).await;
+    let scan_id = scan["id"].as_str().unwrap().to_string();
+    assert_eq!(scan["status"], "queued");
+
+    let processed = backend::handlers::jobs::process_jobs(&state, 20)
+        .await
+        .unwrap();
+    assert!(processed >= 1);
+    let _ = accept.await;
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            &format!("/api/discovery/scans/{scan_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let completed = json_body(res).await;
+    assert_eq!(completed["status"], "completed");
+    assert_eq!(completed["hosts_scanned"], 1);
+    assert_eq!(completed["hosts_found"], 1);
+    let services = completed["open_services"].as_array().unwrap();
+    assert_eq!(services.len(), 1);
+    assert_eq!(services[0]["ip"], "127.0.0.1");
+    assert_eq!(
+        services[0]["ports"].as_array().unwrap()[0].as_u64(),
+        Some(u64::from(listen_port))
+    );
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/discovery/assets", None))
+        .await
+        .unwrap();
+    let discovered = json_body(res).await;
+    assert!(discovered
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["ip"] == "127.0.0.1" && item["source"] == "scan"));
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/metrics/samples?source=scan", None))
+        .await
+        .unwrap();
+    let scan_metrics = json_body(res).await;
+    assert!(scan_metrics
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|sample| sample["metric_name"] == "open_ports"));
+
+    // Aislamiento multiempresa del escaneo.
+    let res = app
+        .clone()
+        .oneshot(global_viewer("GET", "/api/discovery/scans", None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 0);
+    let res = app
+        .clone()
+        .oneshot(global_viewer(
+            "GET",
+            &format!("/api/discovery/scans/{scan_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // SNMP: creación, permisos, ocultación de community y poll real contra UDP mock.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/collectors/snmp",
+            Some(
+                json!({"name": "Switch", "host": "127.0.0.1", "port": 161, "community": "public"}),
+            ),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let snmp_port = udp.local_addr().unwrap().port();
+    let responder = tokio::spawn(async move {
+        let mut buffer = [0u8; 1024];
+        if let Ok((_, peer)) = udp.recv_from(&mut buffer).await {
+            let _ = udp.send_to(&SNMP_TEST_RESPONSE, peer).await;
+        }
+    });
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/snmp",
+            Some(json!({
+                "name": "Switch core",
+                "host": "127.0.0.1",
+                "port": snmp_port,
+                "community": "public",
+                "interval_seconds": 60
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let snmp = json_body(res).await;
+    let snmp_id = snmp["id"].as_str().unwrap().to_string();
+    assert_eq!(snmp["community_set"], true);
+    assert!(snmp.get("community").is_none());
+    assert!(snmp.get("community_enc").is_none());
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/snmp",
+            Some(json!({
+                "name": "Duplicado",
+                "host": "127.0.0.1",
+                "port": snmp_port,
+                "community": "public"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/collectors/snmp", None))
+        .await
+        .unwrap();
+    let snmp_list = json_body(res).await;
+    assert_eq!(snmp_list.as_array().unwrap().len(), 1);
+    assert!(snmp_list[0].get("community_enc").is_none());
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/collectors/snmp/{snmp_id}/poll"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let polled = json_body(res).await;
+    assert_eq!(polled["ok"], true);
+    assert_eq!(polled["sys_name"], "core-test");
+    assert_eq!(polled["uptime_ticks"], 432100);
+    let _ = responder.await;
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/metrics/samples?source=snmp", None))
+        .await
+        .unwrap();
+    let snmp_metrics = json_body(res).await;
+    let snmp_samples = snmp_metrics.as_array().unwrap();
+    assert!(snmp_samples
+        .iter()
+        .any(|sample| sample["metric_name"] == "snmp_up" && sample["value"] == 1.0));
+    assert!(snmp_samples.iter().any(|sample| {
+        sample["metric_name"] == "sysUpTime_seconds" && sample["value"] == 4321.0
+    }));
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/discovery/assets", None))
+        .await
+        .unwrap();
+    assert!(json_body(res)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["source"] == "snmp" && item["hostname"] == "core-test"));
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "DELETE",
+            &format!("/api/collectors/snmp/{snmp_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // NetFlow: binding por IP exportadora, ingesta v5 y métricas/descubrimiento.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/collectors/netflow/bindings",
+            Some(json!({"name": "Router", "exporter_ip": "127.0.0.1"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/netflow/bindings",
+            Some(json!({"name": "Router borde", "exporter_ip": "127.0.0.1"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let binding_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/netflow/bindings",
+            Some(json!({"name": "Duplicado", "exporter_ip": "127.0.0.1"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    let mut packet = vec![0u8; 24 + 48];
+    packet[0..2].copy_from_slice(&5u16.to_be_bytes());
+    packet[2..4].copy_from_slice(&1u16.to_be_bytes());
+    let record = &mut packet[24..72];
+    record[0..4].copy_from_slice(&[10, 1, 2, 3]);
+    record[4..8].copy_from_slice(&[10, 1, 2, 9]);
+    record[16..20].copy_from_slice(&7u32.to_be_bytes());
+    record[20..24].copy_from_slice(&1234u32.to_be_bytes());
+    record[32..34].copy_from_slice(&50000u16.to_be_bytes());
+    record[34..36].copy_from_slice(&443u16.to_be_bytes());
+    record[37] = 0x18;
+    record[38] = 6;
+    let processed = backend::handlers::secops_collectors::process_netflow_datagram(
+        &state,
+        "127.0.0.1".parse().unwrap(),
+        &packet,
+        &mut backend::handlers::secops_collectors::NetflowTemplates::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(processed, 1);
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/metrics/samples?source=netflow", None))
+        .await
+        .unwrap();
+    let flow_metrics = json_body(res).await;
+    let flow_samples = flow_metrics.as_array().unwrap();
+    assert!(flow_samples
+        .iter()
+        .any(|sample| sample["metric_name"] == "netflow_bytes" && sample["value"] == 1234.0));
+    assert!(flow_samples
+        .iter()
+        .any(|sample| sample["metric_name"] == "netflow_packets" && sample["value"] == 7.0));
+    assert!(flow_samples.iter().any(|sample| {
+        sample["labels"]["src_ip"] == "10.1.2.3"
+            && sample["labels"]["dst_ip"] == "10.1.2.9"
+            && sample["labels"]["dst_port"] == 443
+    }));
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/discovery/assets", None))
+        .await
+        .unwrap();
+    let discovered = json_body(res).await;
+    assert!(discovered
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["ip"] == "10.1.2.3" && item["source"] == "netflow"));
+    assert!(discovered
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["ip"] == "10.1.2.9" && item["source"] == "netflow"));
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/collectors/status", None))
+        .await
+        .unwrap();
+    let status = json_body(res).await;
+    assert_eq!(status["netflow_bindings"], 1);
+    assert_eq!(status["snmp_targets"], 0);
+    assert!(status["netflow_samples_24h"].as_i64().unwrap() >= 2);
+
+    let res = app
+        .clone()
+        .oneshot(global_viewer(
+            "GET",
+            "/api/collectors/netflow/bindings",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 0);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "DELETE",
+            &format!("/api/collectors/netflow/bindings/{binding_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Limpieza defensiva por si el escaneo dejó filas de jobs en otros tests.
+    let _ = sqlx::query("SELECT 1").execute(&pool).await;
 }

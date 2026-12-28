@@ -48,6 +48,9 @@ async fn main() {
         .parse()
         .unwrap_or_else(|_| panic!("SENTINEL_LEDGER_ADDR inválida: {addr_text}"));
     let state = AppState::new(pool, config);
+    if let Some(listen) = state.config.netflow_listen.clone() {
+        backend::handlers::secops_collectors::spawn_netflow_listener(state.clone(), listen);
+    }
     spawn_background_worker(state.clone());
 
     tracing::info!(%addr, "Sentinel Ledger backend escuchando");
@@ -84,6 +87,7 @@ fn spawn_background_worker(state: AppState) {
                 "hunts.run",
                 "threat_intel.feeds",
                 "ueba.analyze",
+                "snmp.poll",
             ] {
                 if let Err(err) =
                     backend::handlers::jobs::enqueue_if_absent(&state.pool, job_type).await

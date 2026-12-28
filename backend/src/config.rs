@@ -71,6 +71,8 @@ pub struct Config {
     pub s3: Option<S3Config>,
     pub billing_currency: String,
     pub automatic_tax: bool,
+    pub netflow_listen: Option<String>,
+    pub netflow_default_company: Option<String>,
 }
 
 impl Config {
@@ -253,6 +255,14 @@ impl Config {
                 .trim()
                 .to_lowercase(),
             automatic_tax: parse_bool("STRIPE_AUTOMATIC_TAX", false),
+            netflow_listen: env::var("NETFLOW_LISTEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            netflow_default_company: env::var("NETFLOW_DEFAULT_COMPANY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
         })
     }
 

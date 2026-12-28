@@ -35,6 +35,8 @@ async function init() {
       ? '<p>El estado comercial permite entrar. Los permisos operativos siguen definidos por el rol.</p>'
       : '<p>El estado comercial no permite entrar. No se modificaron permisos operativos.</p>';
     setupSecurity();
+    setupSocPermissions();
+    await loadSocPanel();
     if (currentUser.role === 'administrador') {
       setupBilling();
       await loadUsers();
@@ -51,7 +53,6 @@ async function init() {
       await loadTemplates();
       await loadAiSettings();
       await loadSecurityAdmin();
-      await loadSocPanel();
       setupAdminForms();
       setupGapForms();
       setupSecurityAdminForms();
@@ -1061,6 +1062,29 @@ function setupSecurityAdminForms() {
 
 let socActionsReady = false;
 
+function hasPermission(permission) {
+  return Boolean(currentUser && Array.isArray(currentUser.permissions) &&
+    currentUser.permissions.includes(permission));
+}
+
+function canSocWrite() {
+  return hasPermission('incidents.write');
+}
+
+function canSocApprove() {
+  return hasPermission('proposals.approve');
+}
+
+function canSocManage() {
+  return hasPermission('company.manage');
+}
+
+function setupSocPermissions() {
+  document.querySelectorAll('[data-soc-perm]').forEach(function (element) {
+    element.hidden = !hasPermission(element.getAttribute('data-soc-perm'));
+  });
+}
+
 function socMessage(id, text, kind) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -1244,6 +1268,85 @@ function setupSocActions() {
       }
     };
   }
+
+  const scanForm = document.getElementById('soc-scan-form');
+  if (scanForm) {
+    scanForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const ports = document.getElementById('soc-scan-ports').value.split(',')
+          .map(function (value) { return Number(value.trim()); })
+          .filter(function (value) { return Number.isInteger(value) && value > 0 && value <= 65535; });
+        const res = await auth.authFetch('/api/discovery/scans', {
+          method: 'POST',
+          body: JSON.stringify({
+            cidr: document.getElementById('soc-scan-cidr').value.trim(),
+            ports: ports
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo lanzar el escaneo.'));
+        const data = await res.json();
+        socMessage('soc-scan-message', 'Escaneo en cola (' + data.id + '). El worker lo ejecutará en segundo plano.',
+          'success');
+        await loadSocCollectors();
+      } catch (error) {
+        socMessage('soc-scan-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+  const scanRefresh = document.getElementById('soc-scan-refresh');
+  if (scanRefresh) {
+    scanRefresh.onclick = function () { loadSocCollectors(); };
+  }
+
+  const snmpForm = document.getElementById('soc-snmp-form');
+  if (snmpForm) {
+    snmpForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const res = await auth.authFetch('/api/collectors/snmp', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('soc-snmp-name').value.trim(),
+            host: document.getElementById('soc-snmp-host').value.trim(),
+            port: Number(document.getElementById('soc-snmp-port').value || 161),
+            community: document.getElementById('soc-snmp-community').value,
+            interval_seconds: Number(document.getElementById('soc-snmp-interval').value || 300)
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear el objetivo SNMP.'));
+        snmpForm.reset();
+        document.getElementById('soc-snmp-port').value = '161';
+        document.getElementById('soc-snmp-interval').value = '300';
+        socMessage('soc-snmp-message', 'Objetivo SNMP añadido; la community se guardó cifrada.', 'success');
+        await loadSocCollectors();
+      } catch (error) {
+        socMessage('soc-snmp-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
+  const netflowForm = document.getElementById('soc-netflow-form');
+  if (netflowForm) {
+    netflowForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const res = await auth.authFetch('/api/collectors/netflow/bindings', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('soc-netflow-name').value.trim(),
+            exporter_ip: document.getElementById('soc-netflow-ip').value.trim()
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear el binding NetFlow.'));
+        netflowForm.reset();
+        socMessage('soc-netflow-message', 'Binding NetFlow creado.', 'success');
+        await loadSocCollectors();
+      } catch (error) {
+        socMessage('soc-netflow-message', error.message || 'Error', 'error');
+      }
+    };
+  }
 }
 
 function renderUeba(data) {
@@ -1272,7 +1375,7 @@ async function loadSocHardening() {
     ((h.findings || []).length
       ? '<table><thead><tr><th>Host</th><th>Check</th><th>Estado</th><th>Recomendación</th><th>Acción</th></tr></thead><tbody>' +
         h.findings.map(function (f) {
-          const action = f.status !== 'passed'
+          const action = f.status !== 'passed' && canSocWrite()
             ? '<button type="button" class="secondary" data-remediate-finding="' + auth.escapeHtml(f.id) + '">Remediar</button>'
             : '';
           return '<tr><td>' + auth.escapeHtml(f.hostname) + '</td><td>' + auth.escapeHtml(f.check_name) + '</td><td>' +
@@ -1307,7 +1410,9 @@ async function loadSocDiscovery() {
       assets.map(function (item) {
         const action = item.promoted_asset_id
           ? 'Promovido'
-          : '<button type="button" class="secondary" data-promote-discovery="' + auth.escapeHtml(item.id) + '">Promover a activo</button>';
+          : (canSocWrite()
+            ? '<button type="button" class="secondary" data-promote-discovery="' + auth.escapeHtml(item.id) + '">Promover a activo</button>'
+            : 'Pendiente');
         return '<tr><td>' + auth.escapeHtml(item.ip) + '</td><td>' + auth.escapeHtml(item.hostname || '') +
           '</td><td>' + auth.escapeHtml(item.source) + '</td><td>' + auth.escapeHtml(auth.formatDate(item.last_seen)) +
           '</td><td>' + action + '</td></tr>';
@@ -1354,15 +1459,17 @@ async function loadSocHunts() {
   list.innerHTML = hunts.length
     ? '<table><thead><tr><th>Nombre</th><th>Frecuencia</th><th>Activo</th><th>Último resultado</th><th>Acciones</th></tr></thead><tbody>' +
       hunts.map(function (hunt) {
+        const actions = canSocWrite()
+          ? '<button type="button" class="secondary" data-run-hunt="' + auth.escapeHtml(hunt.id) + '">Ejecutar</button> ' +
+            (hunt.schedule_frequency
+              ? '<button type="button" class="secondary" data-toggle-hunt="' + auth.escapeHtml(hunt.id) + '" data-enabled="' +
+                (hunt.enabled ? 'false' : 'true') + '">' + (hunt.enabled ? 'Desactivar' : 'Activar') + '</button>'
+              : '')
+          : 'solo lectura';
         return '<tr><td>' + auth.escapeHtml(hunt.name) + '</td><td>' +
           auth.escapeHtml(hunt.schedule_frequency || 'manual') + '</td><td>' + (hunt.enabled ? 'sí' : 'no') +
           '</td><td>' + auth.escapeHtml(hunt.last_run_at ? auth.formatDate(hunt.last_run_at) : 'nunca') + '</td><td>' +
-          '<button type="button" class="secondary" data-run-hunt="' + auth.escapeHtml(hunt.id) + '">Ejecutar</button> ' +
-          (hunt.schedule_frequency
-            ? '<button type="button" class="secondary" data-toggle-hunt="' + auth.escapeHtml(hunt.id) + '" data-enabled="' +
-              (hunt.enabled ? 'false' : 'true') + '">' + (hunt.enabled ? 'Desactivar' : 'Activar') + '</button>'
-            : '') +
-          '</td></tr>';
+          actions + '</td></tr>';
       }).join('') + '</tbody></table>'
     : '<p class="empty">Sin hipótesis guardadas.</p>';
   list.querySelectorAll('[data-run-hunt]').forEach(function (button) {
@@ -1406,12 +1513,14 @@ async function loadSocFeeds() {
   list.innerHTML = feeds.length
     ? '<table><thead><tr><th>Nombre</th><th>Tipo</th><th>Estado</th><th>Última ejecución</th><th>Acciones</th></tr></thead><tbody>' +
       feeds.map(function (feed) {
+        const actions = canSocWrite()
+          ? '<button type="button" class="secondary" data-run-feed="' + auth.escapeHtml(feed.id) + '">Ejecutar</button> ' +
+            '<button type="button" class="secondary" data-delete-feed="' + auth.escapeHtml(feed.id) + '">Eliminar</button>'
+          : 'solo lectura';
         return '<tr><td>' + auth.escapeHtml(feed.name) + '</td><td>' + auth.escapeHtml(feed.feed_type) +
           '</td><td>' + auth.escapeHtml(feed.last_status || 'pendiente') + (feed.last_error ? ': ' + auth.escapeHtml(feed.last_error) : '') +
           '</td><td>' + auth.escapeHtml(feed.last_run_at ? auth.formatDate(feed.last_run_at) : 'nunca') + '</td><td>' +
-          '<button type="button" class="secondary" data-run-feed="' + auth.escapeHtml(feed.id) + '">Ejecutar</button> ' +
-          '<button type="button" class="secondary" data-delete-feed="' + auth.escapeHtml(feed.id) + '">Eliminar</button>' +
-          '</td></tr>';
+          actions + '</td></tr>';
       }).join('') + '</tbody></table>'
     : '<p class="empty">Sin feeds configurados.</p>';
   list.querySelectorAll('[data-run-feed]').forEach(function (button) {
@@ -1457,11 +1566,13 @@ async function loadSocPlaybooks() {
         const stepNames = (pb.steps || []).map(function (step) {
           return step.requires_approval ? step.action + ' (aprobación)' : step.action;
         }).join(', ');
+        const actions = canSocWrite()
+          ? '<button type="button" class="secondary" data-run-playbook="' + auth.escapeHtml(pb.id) + '">Ejecutar ahora</button> ' +
+            '<button type="button" class="secondary" data-delete-playbook="' + auth.escapeHtml(pb.id) + '">Eliminar</button>'
+          : 'solo lectura';
         return '<tr><td>' + auth.escapeHtml(pb.name) + '</td><td>' + auth.escapeHtml(pb.trigger_event) +
           '</td><td>' + (pb.enabled ? 'activo' : 'inactivo') + '</td><td>' + auth.escapeHtml(stepNames) + '</td><td>' +
-          '<button type="button" class="secondary" data-run-playbook="' + auth.escapeHtml(pb.id) + '">Ejecutar ahora</button> ' +
-          '<button type="button" class="secondary" data-delete-playbook="' + auth.escapeHtml(pb.id) + '">Eliminar</button>' +
-          '</td></tr>';
+          actions + '</td></tr>';
       }).join('') + '</tbody></table>'
     : '<p class="empty">Sin playbooks.</p>';
   list.querySelectorAll('[data-run-playbook]').forEach(function (button) {
@@ -1508,8 +1619,10 @@ async function loadSocPlaybookRuns() {
           return step.action + ': ' + step.status;
         }).join(', ');
         const actions = run.status === 'awaiting_approval'
-          ? '<button type="button" data-approve-run="' + auth.escapeHtml(run.id) + '">Aprobar</button> ' +
-            '<button type="button" class="secondary" data-reject-run="' + auth.escapeHtml(run.id) + '">Rechazar</button>'
+          ? (canSocApprove()
+            ? '<button type="button" data-approve-run="' + auth.escapeHtml(run.id) + '">Aprobar</button> ' +
+              '<button type="button" class="secondary" data-reject-run="' + auth.escapeHtml(run.id) + '">Rechazar</button>'
+            : 'pendiente de aprobación')
           : '';
         return '<tr><td>' + auth.escapeHtml(run.id) + '</td><td>' + auth.escapeHtml(run.incident_id || '') +
           '</td><td>' + auth.escapeHtml(run.status) + '</td><td>' + auth.escapeHtml(steps) + '</td><td>' + actions + '</td></tr>';
@@ -1545,9 +1658,11 @@ async function loadSocForensics() {
       collections.map(function (item) {
         const hash = item.artifacts_hash ? item.artifacts_hash.slice(0, 16) + '…' : 'pendiente';
         const actions = item.status === 'completed'
-          ? '<button type="button" class="secondary" data-verify-forensic="' + auth.escapeHtml(item.id) + '">Verificar integridad</button> ' +
-            '<button type="button" class="secondary" data-custody-forensic="' + auth.escapeHtml(item.id) + '">Registrar acceso</button> ' +
-            '<button type="button" class="secondary" data-manifest-forensic="' + auth.escapeHtml(item.id) + '">Exportar manifiesto</button>'
+          ? (canSocWrite()
+            ? '<button type="button" class="secondary" data-verify-forensic="' + auth.escapeHtml(item.id) + '">Verificar integridad</button> ' +
+              '<button type="button" class="secondary" data-custody-forensic="' + auth.escapeHtml(item.id) + '">Registrar acceso</button> ' +
+              '<button type="button" class="secondary" data-manifest-forensic="' + auth.escapeHtml(item.id) + '">Exportar manifiesto</button>'
+            : 'solo lectura')
           : '';
         return '<tr><td>' + auth.escapeHtml(item.id) + '</td><td>' + auth.escapeHtml(item.incident_id || '') +
           '</td><td>' + auth.escapeHtml(item.status) + '</td><td>' + auth.escapeHtml(hash) + '</td><td>' + actions + '</td></tr>';
@@ -1608,6 +1723,135 @@ async function loadSocForensics() {
   });
 }
 
+
+async function loadSocCollectors() {
+  const status = document.getElementById('soc-collectors-status');
+  if (status) {
+    try {
+      const res = await auth.authFetch('/api/collectors/status');
+      if (res.ok) {
+        const c = await res.json();
+        status.textContent = 'Listener NetFlow: ' +
+          (c.netflow_listener ? 'activo' : 'desactivado (configura NETFLOW_LISTEN)') +
+          ' · Bindings NetFlow: ' + c.netflow_bindings +
+          ' · Muestras NetFlow 24h: ' + c.netflow_samples_24h +
+          ' · Objetivos SNMP: ' + c.snmp_targets +
+          ' · Muestras SNMP 24h: ' + c.snmp_samples_24h;
+      }
+    } catch (_error) {}
+  }
+  await Promise.allSettled([loadSocScans(), loadSocSnmp(), loadSocNetflow()]);
+}
+
+async function loadSocScans() {
+  const list = document.getElementById('soc-scans-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/discovery/scans');
+  if (!res.ok) return;
+  const scans = await res.json();
+  list.innerHTML = scans.length
+    ? '<table><thead><tr><th>Escaneo</th><th>CIDR</th><th>Estado</th><th>Hosts</th><th>Hallados</th><th>Fecha</th></tr></thead><tbody>' +
+      scans.map(function (scan) {
+        return '<tr><td>' + auth.escapeHtml(scan.id) + '</td><td>' + auth.escapeHtml(scan.cidr) +
+          '</td><td>' + auth.escapeHtml(scan.status) +
+          (scan.error ? ': ' + auth.escapeHtml(scan.error) : '') +
+          '</td><td>' + auth.escapeHtml(String(scan.hosts_scanned)) +
+          '</td><td>' + auth.escapeHtml(String(scan.hosts_found)) +
+          '</td><td>' + auth.escapeHtml(auth.formatDate(scan.created_at)) + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin escaneos registrados.</p>';
+}
+
+async function loadSocSnmp() {
+  const list = document.getElementById('soc-snmp-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/collectors/snmp');
+  if (!res.ok) return;
+  const targets = await res.json();
+  list.innerHTML = targets.length
+    ? '<table><thead><tr><th>Nombre</th><th>Host</th><th>Intervalo</th><th>Último estado</th><th>Acciones</th></tr></thead><tbody>' +
+      targets.map(function (target) {
+        let actions = 'solo lectura';
+        if (canSocManage()) {
+          actions = '<button type="button" class="secondary" data-poll-snmp="' + auth.escapeHtml(target.id) +
+            '">Consultar ahora</button> <button type="button" class="secondary" data-delete-snmp="' +
+            auth.escapeHtml(target.id) + '">Eliminar</button>';
+        } else if (canSocWrite()) {
+          actions = '<button type="button" class="secondary" data-poll-snmp="' + auth.escapeHtml(target.id) +
+            '">Consultar ahora</button>';
+        }
+        return '<tr><td>' + auth.escapeHtml(target.name) + '</td><td>' +
+          auth.escapeHtml(target.host) + ':' + auth.escapeHtml(String(target.port)) +
+          '</td><td>' + auth.escapeHtml(String(target.interval_seconds)) + 's</td><td>' +
+          auth.escapeHtml(target.last_status || 'pendiente') +
+          (target.last_error ? ': ' + auth.escapeHtml(target.last_error) : '') +
+          '</td><td>' + actions + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin objetivos SNMP.</p>';
+  list.querySelectorAll('[data-poll-snmp]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/collectors/snmp/' +
+          encodeURIComponent(button.getAttribute('data-poll-snmp')) + '/poll', { method: 'POST', body: '{}' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo consultar el objetivo SNMP.'));
+        const data = await res.json();
+        socMessage('soc-snmp-message', data.ok
+          ? 'SNMP OK: ' + data.sys_name + ' · uptime ' + data.uptime_ticks + ' ticks'
+          : 'SNMP con error: ' + (data.error || 'desconocido'), data.ok ? 'success' : 'error');
+        await loadSocCollectors();
+      } catch (error) {
+        socMessage('soc-snmp-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+  list.querySelectorAll('[data-delete-snmp]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/collectors/snmp/' +
+          encodeURIComponent(button.getAttribute('data-delete-snmp')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el objetivo SNMP.'));
+        socMessage('soc-snmp-message', 'Objetivo SNMP eliminado.', 'success');
+        await loadSocCollectors();
+      } catch (error) {
+        socMessage('soc-snmp-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+}
+
+async function loadSocNetflow() {
+  const list = document.getElementById('soc-netflow-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/collectors/netflow/bindings');
+  if (!res.ok) return;
+  const bindings = await res.json();
+  list.innerHTML = bindings.length
+    ? '<table><thead><tr><th>Nombre</th><th>IP exportadora</th><th>Creado</th><th>Acciones</th></tr></thead><tbody>' +
+      bindings.map(function (binding) {
+        const actions = canSocManage()
+          ? '<button type="button" class="secondary" data-delete-netflow="' + auth.escapeHtml(binding.id) +
+            '">Eliminar</button>'
+          : 'solo lectura';
+        return '<tr><td>' + auth.escapeHtml(binding.name) + '</td><td>' +
+          auth.escapeHtml(binding.exporter_ip) + '</td><td>' +
+          auth.escapeHtml(auth.formatDate(binding.created_at)) + '</td><td>' + actions + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin bindings NetFlow.</p>';
+  list.querySelectorAll('[data-delete-netflow]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/collectors/netflow/bindings/' +
+          encodeURIComponent(button.getAttribute('data-delete-netflow')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el binding NetFlow.'));
+        socMessage('soc-netflow-message', 'Binding NetFlow eliminado.', 'success');
+        await loadSocCollectors();
+      } catch (error) {
+        socMessage('soc-netflow-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+}
+
 async function loadSocPanelOverview() {
   const res = await auth.authFetch('/api/monitoring/overview');
   if (!res.ok) return;
@@ -1627,6 +1871,8 @@ async function loadSocPanelOverview() {
 }
 
 async function loadSocPanel() {
+  const section = document.getElementById('soc-section');
+  if (section) section.hidden = false;
   setupSocActions();
   try {
     const assetsRes = await auth.authFetch('/api/assets');
@@ -1650,6 +1896,7 @@ async function loadSocPanel() {
     loadSocFeeds(),
     loadSocPlaybooks(),
     loadSocForensics(),
+    loadSocCollectors(),
     (async function () {
       try {
         const res = await auth.authFetch('/api/ueba/anomalies');

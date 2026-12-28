@@ -41,7 +41,7 @@ pub async fn process_jobs(state: &AppState, limit: i64) -> AppResult<usize> {
         )
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((job_id, job_type, _payload, attempts)) = job else {
+        let Some((job_id, job_type, payload, attempts)) = job else {
             tx.rollback().await?;
             break;
         };
@@ -80,6 +80,14 @@ pub async fn process_jobs(state: &AppState, limit: i64) -> AppResult<usize> {
                 .await
                 .map(|_| ()),
             "ueba.analyze" => crate::handlers::secops_advanced::run_ueba_analysis(state)
+                .await
+                .map(|_| ()),
+            "discovery.scan" => {
+                crate::handlers::secops_collectors::run_discovery_scan_job(state, &payload)
+                    .await
+                    .map(|_| ())
+            }
+            "snmp.poll" => crate::handlers::secops_collectors::run_snmp_polls(state)
                 .await
                 .map(|_| ()),
             other => Err(AppError::bad_request(format!(
