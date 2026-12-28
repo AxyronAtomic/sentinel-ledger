@@ -48,7 +48,7 @@ async fn main() {
         .parse()
         .unwrap_or_else(|_| panic!("SENTINEL_LEDGER_ADDR inválida: {addr_text}"));
     let state = AppState::new(pool, config);
-    spawn_export_worker(state.pool.clone());
+    spawn_background_worker(state.clone());
 
     tracing::info!(%addr, "Sentinel Ledger backend escuchando");
     println!("Sentinel Ledger backend escuchando en http://{}", addr);
@@ -69,15 +69,24 @@ fn init_tracing(config: &Config) {
     }
 }
 
-fn spawn_export_worker(pool: sqlx::PgPool) {
+fn spawn_background_worker(state: AppState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
-            match backend::handlers::exports::run_due_exports(&pool).await {
+            match backend::handlers::exports::run_due_exports(&state.pool).await {
                 Ok(0) => {}
                 Ok(count) => tracing::info!(count, "exportaciones programadas generadas"),
                 Err(err) => tracing::error!(error = %err, "falló el worker de exportaciones"),
+            }
+            let retried = backend::services::outbound::retry_failed_deliveries(&state).await;
+            if retried > 0 {
+                tracing::info!(retried, "webhooks salientes reintentados");
+            }
+            match backend::handlers::maintenance::run_cleanup(&state.pool).await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "registros vencidos limpiados"),
+                Err(err) => tracing::error!(error = %err, "falló la limpieza periódica"),
             }
         }
     });

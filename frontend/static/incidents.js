@@ -26,6 +26,39 @@ function renderIncidents(data) {
   container.innerHTML = html;
 }
 
+const searchForm = document.getElementById('incident-search-form');
+const searchClear = document.getElementById('search-clear');
+searchForm.addEventListener('submit', async function (event) {
+  event.preventDefault();
+  const params = new URLSearchParams();
+  const q = document.getElementById('search-q').value.trim();
+  const status = document.getElementById('search-status').value;
+  const severity = document.getElementById('search-severity').value;
+  const tag = document.getElementById('search-tag').value.trim();
+  if (q) params.set('q', q);
+  if (status) params.set('status', status);
+  if (severity) params.set('severity', severity);
+  if (tag) params.set('tag', tag);
+  try {
+    const response = await auth.authFetch('/api/incidents/search?' + params.toString());
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo buscar.'));
+    const data = await response.json();
+    renderIncidents(data.items || []);
+  } catch (error) {
+    container.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudo buscar.') + '</p>';
+  }
+});
+searchClear.addEventListener('click', async function () {
+  searchForm.reset();
+  try {
+    const response = await auth.authFetch('/api/incidents');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudieron cargar los incidentes.'));
+    renderIncidents(await response.json());
+  } catch (error) {
+    container.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudieron cargar los incidentes.') + '</p>';
+  }
+});
+
 const exportMessage = document.getElementById('export-message');
 async function downloadExport(path, filename) {
   exportMessage.textContent = '';

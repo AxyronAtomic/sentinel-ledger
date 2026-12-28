@@ -33,8 +33,12 @@ const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
     <label>Contraseña
       <input type="password" id="login-password" name="password" autocomplete="current-password" required />
     </label>
+    <label>Código 2FA (si está activado)
+      <input type="text" id="login-totp" name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456 o código de recuperación" />
+    </label>
     <button type="submit" id="login-submit">Entrar</button>
     <p id="login-error" class="error" role="alert"></p>
+    <p class="small" id="sso-login" hidden><a href="/api/auth/sso/start">Continuar con SSO (OIDC)</a></p>
   </form>
 
   <details class="card login-card">
@@ -123,6 +127,24 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 </header>
 <div class="container">
 <h2>Incidentes</h2>
+<form id="incident-search-form" class="actions">
+  <input type="search" id="search-q" placeholder="Buscar título o resumen" />
+  <select id="search-status">
+    <option value="">Todos los estados</option>
+    <option value="abierto">abierto</option>
+    <option value="en_revision">en_revision</option>
+    <option value="cerrado">cerrado</option>
+  </select>
+  <select id="search-severity">
+    <option value="">Toda severidad</option>
+    <option value="alta">alta</option>
+    <option value="media">media</option>
+    <option value="baja">baja</option>
+  </select>
+  <input type="text" id="search-tag" placeholder="Etiqueta" />
+  <button type="submit" id="search-submit">Buscar</button>
+  <button type="button" id="search-clear" class="secondary">Limpiar</button>
+</form>
 <div class="actions">
   <button id="export-csv" type="button" class="secondary">Exportar decisiones (CSV)</button>
   <button id="export-xlsx" type="button" class="secondary">Exportar decisiones (Excel)</button>
@@ -196,6 +218,26 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <div class="card" id="company">Cargando...</div>
 <h2>Usuario</h2>
 <div class="card" id="user">Cargando...</div>
+<div id="security-section" hidden>
+<h2>Seguridad de la cuenta</h2>
+<div class="card">
+  <p>Estado 2FA: <strong id="twofa-status">desactivado</strong></p>
+  <div class="actions">
+    <button type="button" id="twofa-setup">Configurar 2FA</button>
+  </div>
+  <div id="twofa-setup-box" hidden>
+    <p class="small">Agrega este secreto en tu app TOTP (<code id="twofa-secret"></code>) o abre el enlace <a id="twofa-uri" target="_blank" rel="noopener">otpauth</a>.</p>
+    <label>Código de 6 dígitos
+      <input type="text" id="twofa-code" inputmode="numeric" />
+    </label>
+    <div class="actions">
+      <button type="button" id="twofa-enable">Activar 2FA</button>
+      <button type="button" id="twofa-disable" class="secondary">Desactivar 2FA</button>
+    </div>
+  </div>
+  <p id="twofa-message" class="small" role="status"></p>
+</div>
+</div>
 <h2>Plan y plazas</h2>
 <div class="card" id="subscriptions">Cargando...</div>
 <h2>Facturas</h2>
@@ -213,6 +255,9 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
     <button type="button" data-checkout-plan="empresa" data-checkout-cycle="annual">Empresa anual — USD 2.988</button>
     <button type="button" data-checkout-plan="corporativo" data-checkout-cycle="monthly">Corporativo mensual — USD 799</button>
     <button type="button" data-checkout-plan="corporativo" data-checkout-cycle="annual">Corporativo anual — USD 7.990</button>
+  </div>
+  <div class="actions">
+    <button type="button" id="billing-portal" class="secondary">Portal de cliente Stripe</button>
   </div>
   <p id="billing-message" class="small" role="status"></p>
 </div>
@@ -238,6 +283,74 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   </form>
   <p id="invite-user-message" class="small" role="status"></p>
   <div id="invitations-list">Cargando...</div>
+  <h2>Roles personalizados</h2>
+  <form id="custom-role-form" class="form-spaced">
+    <label>Nombre
+      <input type="text" id="custom-role-name" required maxlength="60" />
+    </label>
+    <label>Rol base
+      <select id="custom-role-base">
+        <option value="lector">lector</option>
+        <option value="analista">analista</option>
+        <option value="aprobador">aprobador</option>
+        <option value="administrador">administrador</option>
+      </select>
+    </label>
+    <fieldset>
+      <legend>Permisos</legend>
+      <label><input type="checkbox" name="role-perm" value="incidents.write" /> incidents.write</label>
+      <label><input type="checkbox" name="role-perm" value="proposals.approve" /> proposals.approve</label>
+      <label><input type="checkbox" name="role-perm" value="company.manage" /> company.manage</label>
+      <label><input type="checkbox" name="role-perm" value="data.export" checked /> data.export</label>
+      <label><input type="checkbox" name="role-perm" value="audit.read" /> audit.read</label>
+    </fieldset>
+    <button type="submit" id="custom-role-submit">Crear rol</button>
+  </form>
+  <p id="custom-role-message" class="small" role="status"></p>
+  <div id="custom-roles-list">Cargando...</div>
+</div>
+</div>
+<div id="webhooks-section" hidden>
+<h2>Webhooks salientes</h2>
+<div class="card">
+  <p class="small">Recibe eventos firmados con HMAC-SHA256 en <code>X-Sentinel-Signature</code>.</p>
+  <form id="webhook-form" class="form-spaced">
+    <label>URL (https en producción)
+      <input type="url" id="webhook-url" placeholder="https://tu-servicio/hook" required />
+    </label>
+    <label>Eventos separados por coma (vacío = todos)
+      <input type="text" id="webhook-events" placeholder="decision.created, incident.created" />
+    </label>
+    <button type="submit" id="webhook-submit">Crear webhook</button>
+  </form>
+  <p id="webhook-message" class="small" role="status"></p>
+  <div id="webhooks-list">Cargando...</div>
+</div>
+</div>
+<div id="audit-section" hidden>
+<h2>Auditoría</h2>
+<div class="card" id="audit-list">Cargando...</div>
+</div>
+<div id="ai-section" hidden>
+<h2>Consumo de IA</h2>
+<div class="card" id="ai-usage">Cargando...</div>
+</div>
+<div id="gdpr-section" hidden>
+<h2>Datos y privacidad</h2>
+<div class="card">
+  <div class="actions">
+    <button type="button" id="export-company" class="secondary">Exportar todos los datos (JSON)</button>
+  </div>
+  <form id="delete-company-form" class="form-spaced">
+    <label>Contraseña del administrador
+      <input type="password" id="delete-company-password" required />
+    </label>
+    <label>Escribe ELIMINAR para confirmar el borrado total
+      <input type="text" id="delete-company-confirm" required />
+    </label>
+    <button type="submit" class="danger">Eliminar empresa y todos sus datos</button>
+  </form>
+  <p id="gdpr-message" class="small" role="status"></p>
 </div>
 </div>
 <div id="exports-section" hidden>

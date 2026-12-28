@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EvaluationCase {
@@ -77,4 +78,18 @@ pub fn default_evaluation_cases() -> Vec<EvaluationCase> {
             expected_missing_data: true,
         },
     ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct EvaluationRun {
+    pub id: String,
+    pub status: String,
+    pub passed_count: i32,
+    pub total_cases: i32,
+    pub false_positive_count: i32,
+    pub omitted_count: i32,
+    pub median_review_time_ms: i64,
+    pub total_ai_cost_usd: f64,
+    pub model: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }

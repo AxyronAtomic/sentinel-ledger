@@ -115,12 +115,7 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
                         .auth_events
                         .with_label_values(&["refresh", "ok"])
                         .inc();
-                    let tenant = TenantContext {
-                        company_id: user.company_id,
-                        user_id: user.id,
-                        role: user.role,
-                        email: user.email,
-                    };
+                    let tenant = crate::db::load_tenant_by_user(&state.pool, &user.id).await?;
                     let _ = err;
                     Ok(AuthOutcome {
                         tenant,
@@ -164,12 +159,7 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
                         .auth_events
                         .with_label_values(&["refresh", "ok"])
                         .inc();
-                    let tenant = TenantContext {
-                        company_id: user.company_id,
-                        user_id: user.id,
-                        role: user.role,
-                        email: user.email,
-                    };
+                    let tenant = crate::db::load_tenant_by_user(&state.pool, &user.id).await?;
                     Ok(AuthOutcome {
                         tenant,
                         new_tokens: Some(pair),
@@ -196,12 +186,7 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
             .auth_events
             .with_label_values(&["refresh", "ok"])
             .inc();
-        let tenant = TenantContext {
-            company_id: user.company_id,
-            user_id: user.id,
-            role: user.role,
-            email: user.email,
-        };
+        let tenant = crate::db::load_tenant_by_user(&state.pool, &user.id).await?;
         Ok(AuthOutcome {
             tenant,
             new_tokens: Some(pair),
@@ -249,20 +234,9 @@ fn header_value(req: &Request, name: &str) -> Option<String> {
 }
 
 async fn tenant_from_claims(state: &AppState, claims: &Claims) -> Result<TenantContext, AppError> {
-    let row: Option<(String, String, String, String)> =
-        sqlx::query_as("SELECT id, company_id, role, email FROM users WHERE id = $1")
-            .bind(&claims.sub)
-            .fetch_optional(&state.pool)
-            .await?;
-    let (id, company_id, role, email) =
-        row.ok_or_else(|| AppError::unauthorized("usuario no válido"))?;
-    if company_id != claims.company_id {
+    let tenant = crate::db::load_tenant_by_user(&state.pool, &claims.sub).await?;
+    if tenant.company_id != claims.company_id {
         return Err(AppError::unauthorized("empresa del token no coincide"));
     }
-    Ok(TenantContext {
-        company_id,
-        user_id: id,
-        role,
-        email,
-    })
+    Ok(tenant)
 }

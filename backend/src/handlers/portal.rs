@@ -36,7 +36,7 @@ pub async fn build_customer_portal(
     .await?
     .ok_or_else(|| AppError::forbidden("usuario no encontrado"))?;
     let subscription_rows = sqlx::query_as::<_, SubscriptionRow>(
-        "SELECT id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end
+        "SELECT id, company_id, plan, status, seats, billing_cycle, is_trial, period_end, cancel_at_period_end
          FROM subscriptions WHERE company_id = $1 ORDER BY created_at DESC",
     )
     .bind(&tenant.company_id)
@@ -101,7 +101,7 @@ pub async fn get_access(
     Extension(tenant): Extension<TenantContext>,
 ) -> AppResult<Json<serde_json::Value>> {
     let subscriptions = sqlx::query_as::<_, SubscriptionRow>(
-        "SELECT id, company_id, plan, status, seats, billing_cycle, period_end, cancel_at_period_end
+        "SELECT id, company_id, plan, status, seats, billing_cycle, is_trial, period_end, cancel_at_period_end
          FROM subscriptions WHERE company_id = $1 ORDER BY created_at DESC",
     )
     .bind(&tenant.company_id)

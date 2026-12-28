@@ -103,6 +103,23 @@ pub async fn create_decision(
         .decisions_created
         .with_label_values(&[&payload.action])
         .inc();
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "decision.created",
+        "decision",
+        &decision.id,
+        serde_json::json!({"incident_id": incident_id, "action": decision.action}),
+    )
+    .await;
+    crate::services::outbound::dispatch_event(
+        &state,
+        &tenant.company_id,
+        "decision.created",
+        serde_json::to_value(&decision).unwrap_or_default(),
+    )
+    .await;
     Ok(Json(decision))
 }
 

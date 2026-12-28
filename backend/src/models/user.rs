@@ -9,6 +9,8 @@ pub struct User {
     pub name: String,
     pub role: String,
     pub email: String,
+    #[sqlx(default)]
+    pub custom_role_id: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -20,6 +22,10 @@ pub struct UserWithPassword {
     pub role: String,
     pub company_id: String,
     pub name: String,
+    pub custom_role_id: Option<String>,
+    pub is_active: bool,
+    pub two_factor_enabled: bool,
+    pub two_factor_secret: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -31,6 +37,8 @@ pub struct MeResponse {
     pub role: String,
     pub company_id: String,
     pub company: super::company::Company,
+    pub custom_role_id: Option<String>,
+    pub two_factor_enabled: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -50,6 +58,8 @@ pub struct RegisterRequest {
 pub struct LoginRequest {
     pub email: String,
     pub password: String,
+    #[serde(default)]
+    pub totp_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -77,7 +87,10 @@ pub struct TokenPair {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateUserRole {
-    pub role: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub custom_role_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

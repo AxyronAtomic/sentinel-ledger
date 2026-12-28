@@ -3,7 +3,11 @@ use crate::{
     error::{AppError, AppResult},
     AppState,
 };
-use axum::{extract::State, http::StatusCode, Extension, Json};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Extension, Json,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -75,6 +79,25 @@ pub async fn ingest_event(
     Extension(tenant): Extension<TenantContext>,
     Json(payload): Json<IntegrationEvent>,
 ) -> AppResult<(StatusCode, Json<IntegrationEventResult>)> {
+    ingest_normalized(&state, &tenant, payload).await
+}
+
+pub async fn ingest_provider_event(
+    Path(provider): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Json(payload): Json<Value>,
+) -> AppResult<(StatusCode, Json<IntegrationEventResult>)> {
+    let event = crate::services::connectors::normalize_provider_event(&provider, &payload)
+        .map_err(AppError::bad_request)?;
+    ingest_normalized(&state, &tenant, event).await
+}
+
+async fn ingest_normalized(
+    state: &AppState,
+    tenant: &TenantContext,
+    payload: IntegrationEvent,
+) -> AppResult<(StatusCode, Json<IntegrationEventResult>)> {
     if !tenant.can_write_operations() {
         return Err(AppError::forbidden(
             "se requiere rol analista o administrador",
@@ -106,6 +129,16 @@ pub async fn ingest_event(
     .await?;
     if let Some(incident_id) = existing {
         tx.commit().await?;
+        crate::audit::record(
+            &state.pool,
+            &tenant.company_id,
+            Some(&tenant.user_id),
+            "integration.duplicate",
+            "integration_event",
+            &incident_id,
+            serde_json::json!({"source": source, "external_id": external_id}),
+        )
+        .await;
         return Ok((
             StatusCode::OK,
             Json(IntegrationEventResult {
@@ -158,7 +191,29 @@ pub async fn ingest_event(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "integration.ingested",
+        "incident",
+        &incident_id,
+        serde_json::json!({"source": source, "external_id": external_id}),
+    )
+    .await;
+    crate::services::outbound::dispatch_event(
+        state,
+        &tenant.company_id,
+        "integration.ingested",
+        serde_json::json!({
+            "incident_id": incident_id,
+            "source": source,
+            "external_id": external_id,
+            "title": title,
+            "severity": severity
+        }),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(IntegrationEventResult {

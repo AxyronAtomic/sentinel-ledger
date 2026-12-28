@@ -8,6 +8,9 @@ pub struct ApiKey {
     pub user_id: String,
     pub key_prefix: String,
     pub name: String,
+    pub scopes: Vec<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
 }
@@ -15,6 +18,10 @@ pub struct ApiKey {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateApiKey {
     pub name: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub expires_in_days: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

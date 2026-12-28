@@ -134,3 +134,25 @@ Implementado como continuación del bloque de decisiones:
   Excel, ejecución manual y worker que genera archivos (tabla `export_runs`)
   descargables por la empresa. Incluidas en plan Empresa y Corporativo;
   requieren suscripción activa de ese plan.
+
+
+## 7. Prioridades 1-5 ejecutadas
+
+1. **Comercial y acceso**: prueba real de 30 días, bloqueo operativo por plan
+   vencido/cancelado, límite de plazas en invitaciones/altas/SCIM, cambio de
+   plan Stripe, portal de cliente, correo transaccional y auditoría.
+2. **Vigilancia**: adaptadores de ingesta Wazuh, Elastic, Splunk, CrowdStrike y
+   SentinelOne; webhooks salientes firmados con HMAC y reintentos.
+3. **Casos**: adjuntos (10 MB, almacenamiento local configurable), edición,
+   asignación, etiquetas, cierre, comentarios, búsqueda paginada, línea de
+   tiempo y reporte PDF.
+4. **IA**: LLM compatible OpenAI con presupuesto mensual, medición de tokens y
+   costo, validación de evidencia citada, defensa de prompt injection y
+   fallback local; búsqueda full-text en español y evaluación continua guardada.
+5. **Empresa**: 2FA TOTP, SSO OIDC, SCIM 2.0, roles personalizados, API keys con
+   scopes/expiración, exportación y borrado de empresa, limpieza/retención,
+   OpenAPI, dashboard de Grafana, alertas Prometheus y scripts de smoke/carga.
+
+Siguen dependiendo de infraestructura/credenciales externas: dominio+TLS,
+Stripe de producción, backups automatizados, proveedor de correo verificado,
+facturación fiscal y soporte humano.

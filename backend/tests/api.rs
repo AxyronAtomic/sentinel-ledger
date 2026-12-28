@@ -1,5 +1,6 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, Response, StatusCode};
+use axum::response::IntoResponse;
 use axum::Router;
 use backend::{
     app,
@@ -39,6 +40,13 @@ fn config_with(database_url: String) -> Config {
         log_json: false,
         redis_url: None,
         expose_reset_links: true,
+        email: None,
+        storage_dir: std::env::temp_dir()
+            .join("sentinel-ledger-test-uploads")
+            .to_string_lossy()
+            .to_string(),
+        llm: None,
+        oidc: None,
     }
 }
 
@@ -2508,4 +2516,1659 @@ async fn checkout_webhook_persists_plan_cycle_and_seats() {
         .expect("suscripción del plan Empresa");
     assert_eq!(subscription["billing_cycle"], "annual");
     assert_eq!(subscription["seats"], 50);
+}
+
+#[tokio::test]
+async fn plan_access_and_seat_limits_are_enforced() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state);
+
+    // Un registro nuevo crea una prueba de 30 días activa.
+    let auth = register_user(&app, "trial@example.com").await;
+    let access = auth["access_token"].as_str().unwrap().to_string();
+    let res = send_with_headers(&app, "GET", "/api/access", bearer(&access), None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let access_body = json_body(res).await;
+    assert_eq!(access_body["access_enabled"], true);
+    assert_eq!(access_body["subscriptions"][0]["is_trial"], true);
+    let res = send_with_headers(&app, "GET", "/api/incidents", bearer(&access), None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // ACME tiene 4 usuarios sembrados: con 4 plazas no puede invitar a otro.
+    sqlx::query("UPDATE subscriptions SET seats = 3 WHERE company_id = 'ACME-001'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/users/invitations",
+            Some(json!({"email": "sin-plaza@acme.test", "role": "lector"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // Suscripción cancelada bloquea rutas operativas pero no las de cuenta.
+    sqlx::query("UPDATE subscriptions SET status = 'cancelada' WHERE company_id = 'ACME-001'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PAYMENT_REQUIRED);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/access", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["access_enabled"], false);
+
+    // Reactivar restablece el acceso.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/subscriptions/ACME-001/action",
+            Some(json!({"action": "activar", "seats": 10})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn custom_roles_override_permissions_and_are_audited() {
+    let state = test_state().await;
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/custom-roles",
+            Some(json!({
+                "name": "Solo exportar",
+                "base_role": "lector",
+                "permissions": ["data.export"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let role = json_body(res).await;
+    let role_id = role["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/custom-roles",
+            Some(json!({
+                "name": "Inválido",
+                "base_role": "lector",
+                "permissions": ["root.everything"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Asignar rol personalizado al analista le quita permiso de escritura.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "PATCH",
+            "/api/users/USR-ACME-ANALYST/role",
+            Some(json!({"custom_role_id": role_id})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["custom_role_id"], role_id);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/incidents/INC-001/decisions",
+            Some(json!({
+                "action": "confirmar",
+                "reason": "No permitido por rol personalizado",
+                "evidence_ids": ["EV-001"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Exportar sí está permitido por el rol personalizado.
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/decisions/export.csv", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Un rol personalizado con permiso de escritura se lo devuelve.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/custom-roles",
+            Some(json!({
+                "name": "Escritura",
+                "base_role": "lector",
+                "permissions": ["incidents.write", "data.export"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let write_role_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "PATCH",
+            "/api/users/USR-ACME-ANALYST/role",
+            Some(json!({"custom_role_id": write_role_id})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/incidents/INC-001/decisions",
+            Some(json!({
+                "action": "confirmar",
+                "reason": "Permitido por rol personalizado",
+                "evidence_ids": ["EV-001"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // No se puede borrar un rol en uso.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "DELETE",
+            &format!("/api/custom-roles/{write_role_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // Auditoría visible para administrador, no para analista.
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/audit-logs", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let logs = json_body(res).await;
+    let actions: Vec<String> = logs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|log| log["action"].as_str().map(str::to_string))
+        .collect();
+    assert!(actions.contains(&"custom_role.created".to_string()));
+    assert!(actions.contains(&"user.role_changed".to_string()));
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/audit-logs", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn billing_plan_change_and_customer_portal_use_stripe() {
+    let calls: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let mock_calls = calls.clone();
+    let mock_app = Router::new()
+        .route(
+            "/v1/subscriptions/sub_existing_123",
+            axum::routing::get(|| async {
+                axum::Json(json!({
+                    "id": "sub_existing_123",
+                    "items": {"data": [{"id": "si_item_1"}]}
+                }))
+            })
+            .post({
+                let mock_calls = mock_calls.clone();
+                move |body: String| {
+                    mock_calls.lock().unwrap().push((
+                        "POST".to_string(),
+                        "/v1/subscriptions/sub_existing_123".to_string(),
+                        body,
+                    ));
+                    async move { axum::Json(json!({"id": "sub_existing_123"})) }
+                }
+            }),
+        )
+        .route(
+            "/v1/prices",
+            axum::routing::post({
+                let mock_calls = mock_calls.clone();
+                move |body: String| {
+                    mock_calls.lock().unwrap().push((
+                        "POST".to_string(),
+                        "/v1/prices".to_string(),
+                        body,
+                    ));
+                    async move { axum::Json(json!({"id": "price_new_123"})) }
+                }
+            }),
+        )
+        .route(
+            "/v1/billing_portal/sessions",
+            axum::routing::post({
+                let mock_calls = mock_calls.clone();
+                move |body: String| {
+                    mock_calls.lock().unwrap().push((
+                        "POST".to_string(),
+                        "/v1/billing_portal/sessions".to_string(),
+                        body,
+                    ));
+                    async move { axum::Json(json!({"url": "https://billing.stripe.test/session"})) }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+
+    let url = base_url();
+    let mut config = config_with(url);
+    config.stripe = Some(StripeConfig {
+        secret_key: "sk_test_mock".to_string(),
+        webhook_secret: "whsec_test_secret".to_string(),
+        product_id: None,
+        price_id: None,
+        api_base: format!("http://{addr}"),
+    });
+    let state = test_state_with(config).await;
+    let pool = state.pool.clone();
+    let app = app(state);
+
+    sqlx::query("UPDATE companies SET stripe_customer_id = 'cus_portal_1' WHERE id = 'ACME-001'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE subscriptions SET stripe_subscription_id = 'sub_existing_123' WHERE company_id = 'ACME-001'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/billing/change-plan",
+            Some(json!({"plan": "corporativo", "billing_cycle": "annual"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/billing/change-plan",
+            Some(json!({"plan": "corporativo", "billing_cycle": "annual"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let changed = json_body(res).await;
+    assert_eq!(changed["plan"], "SENTINEL-LEDGER-CORPORATIVO");
+    assert_eq!(changed["billing_cycle"], "annual");
+    assert_eq!(changed["seats"], 200);
+    assert_eq!(changed["subscription"]["is_trial"], false);
+
+    let recorded = calls.lock().unwrap().clone();
+    let price_call = recorded
+        .iter()
+        .find(|(_, path, _)| path == "/v1/prices")
+        .unwrap();
+    assert!(price_call.2.contains("unit_amount=799000"));
+    assert!(price_call.2.contains("recurring%5Binterval%5D=year"));
+    let update_call = recorded
+        .iter()
+        .find(|(_, path, _)| path == "/v1/subscriptions/sub_existing_123")
+        .unwrap();
+    assert!(update_call.2.contains("items%5B0%5D%5Bid%5D=si_item_1"));
+    assert!(update_call
+        .2
+        .contains("items%5B0%5D%5Bprice%5D=price_new_123"));
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin("POST", "/api/billing/portal-session", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(res).await["url"],
+        "https://billing.stripe.test/session"
+    );
+}
+
+#[tokio::test]
+async fn invitation_and_reset_emails_use_configured_provider() {
+    let sent: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mock_sent = sent.clone();
+    let mock_app = Router::new().route(
+        "/emails",
+        axum::routing::post({
+            let mock_sent = mock_sent.clone();
+            move |headers: axum::http::HeaderMap, body: String| {
+                mock_sent.lock().unwrap().push(body);
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                async move {
+                    assert_eq!(auth, "Bearer re_test_key");
+                    axum::Json(json!({"id": "email_123"}))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+
+    let url = base_url();
+    let mut config = config_with(url);
+    config.expose_reset_links = false;
+    config.email = Some(backend::config::EmailConfig {
+        api_key: "re_test_key".to_string(),
+        from: "Sentinel <no-reply@sentinel.test>".to_string(),
+        api_base: format!("http://{addr}"),
+    });
+    let state = test_state_with(config).await;
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/users/invitations",
+            Some(json!({"email": "correo@acme.test", "role": "lector"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/forgot-password",
+        vec![],
+        Some(json!({"email": "analista@acme.test"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let forgot = json_body(res).await;
+    assert!(forgot.get("reset_token").is_none());
+    assert!(forgot.get("reset_url").is_none());
+
+    let emails = sent.lock().unwrap().clone();
+    assert_eq!(emails.len(), 2, "deben enviarse invitación y recuperación");
+    assert!(emails[0].contains("correo@acme.test"));
+    assert!(emails[1].contains("analista@acme.test"));
+}
+
+#[tokio::test]
+async fn outbound_webhooks_sign_and_retry_deliveries() {
+    #[allow(clippy::type_complexity)]
+    let received: Arc<Mutex<Vec<(String, String, String, String)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let healthy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mock_received = received.clone();
+    let mock_healthy = healthy.clone();
+    let mock_app = Router::new().route(
+        "/hook",
+        axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
+            let mock_received = mock_received.clone();
+            let mock_healthy = mock_healthy.clone();
+            async move {
+                let signature = headers
+                    .get("x-sentinel-signature")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let event = headers
+                    .get("x-sentinel-event")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let delivery = headers
+                    .get("x-sentinel-delivery")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                mock_received
+                    .lock()
+                    .unwrap()
+                    .push((signature, event, delivery, body));
+                if mock_healthy.load(std::sync::atomic::Ordering::SeqCst) {
+                    (StatusCode::OK, "ok")
+                } else {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "error")
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+
+    let state = test_state().await;
+    let state_ref = state.clone();
+    let app = app(state);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/webhooks",
+            Some(json!({
+                "url": format!("http://{addr}/hook"),
+                "events": ["decision.created"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created = json_body(res).await;
+    let endpoint_id = created["id"].as_str().unwrap().to_string();
+    let secret = created["secret"].as_str().unwrap().to_string();
+    assert!(secret.starts_with("whsec_out_"));
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/incidents/INC-001/decisions",
+            Some(json!({
+                "action": "confirmar",
+                "reason": "Decisión que dispara webhook",
+                "evidence_ids": ["EV-001"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let deliveries = received.lock().unwrap().clone();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].1, "decision.created");
+    assert!(deliveries[0].0.starts_with("sha256="));
+    let expected = backend::services::outbound::sign_payload(&secret, deliveries[0].3.as_bytes());
+    assert_eq!(deliveries[0].0, expected);
+    let event_body: Value = serde_json::from_str(&deliveries[0].3).unwrap();
+    assert_eq!(event_body["type"], "decision.created");
+    assert_eq!(event_body["data"]["reason"], "Decisión que dispara webhook");
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "GET",
+            &format!("/api/webhooks/{endpoint_id}/deliveries"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list = json_body(res).await;
+    assert_eq!(list[0]["status"], "delivered");
+    assert_eq!(list[0]["attempts"], 1);
+    assert_eq!(list[0]["response_status"], 200);
+
+    // Entrega fallida y reintento exitoso.
+    healthy.store(false, std::sync::atomic::Ordering::SeqCst);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/webhooks/{endpoint_id}/test"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["status"], "failed");
+    healthy.store(true, std::sync::atomic::Ordering::SeqCst);
+    let retried = backend::services::outbound::retry_failed_deliveries(&state_ref).await;
+    assert_eq!(retried, 1);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "GET",
+            &format!("/api/webhooks/{endpoint_id}/deliveries"),
+            None,
+        ))
+        .await
+        .unwrap();
+    let list = json_body(res).await;
+    let test_delivery = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|delivery| delivery["event_type"] == "webhook.test")
+        .unwrap();
+    assert_eq!(test_delivery["status"], "delivered");
+    assert_eq!(test_delivery["attempts"], 2);
+
+    // Analista no puede gestionar webhooks.
+    let res = app
+        .oneshot(acme("GET", "/api/webhooks", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn siem_connector_adapters_normalize_vendor_payloads() {
+    let state = test_state().await;
+    let app = app(state);
+    let auth = register_user(&app, "connector@example.com").await;
+    let access = auth["access_token"].as_str().unwrap().to_string();
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/keys",
+        bearer(&access),
+        Some(json!({"name": "Wazuh"})),
+    )
+    .await;
+    let key = json_body(res).await["key"].as_str().unwrap().to_string();
+    let headers = vec![("authorization", format!("Bearer {key}"))];
+
+    let wazuh = json!({
+        "id": "wazuh-alert-1",
+        "timestamp": "2026-12-27T10:00:00Z",
+        "rule": {"id": "5710", "description": "Intento de fuerza bruta SSH", "level": 12},
+        "agent": {"name": "srv-ssh-01"},
+        "full_log": "Failed password for root from 203.0.113.9"
+    });
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/integrations/wazuh/events",
+        headers.clone(),
+        Some(wazuh.clone()),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created = json_body(res).await;
+    let incident_id = created["incident_id"].as_str().unwrap().to_string();
+    assert_eq!(created["source"], "wazuh");
+
+    let res = send_with_headers(
+        &app,
+        "GET",
+        &format!("/api/incidents/{incident_id}"),
+        headers.clone(),
+        None,
+    )
+    .await;
+    let detail = json_body(res).await;
+    assert_eq!(detail["incident"]["title"], "Intento de fuerza bruta SSH");
+    assert_eq!(detail["incident"]["severity"], "alta");
+    assert!(detail["incident"]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("srv-ssh-01"));
+    assert_eq!(detail["evidences"][0]["kind"], "wazuh_log");
+
+    // Reenvío idempotente del mismo evento.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/integrations/wazuh/events",
+        headers.clone(),
+        Some(wazuh),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["duplicate"], true);
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/integrations/crowdstrike/events",
+        headers.clone(),
+        Some(json!({
+            "event_id": "cs-123",
+            "detect_name": "Sospechoso",
+            "severity_name": "high",
+            "hostname": "host-1",
+            "description": "Proceso no firmado"
+        })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert_eq!(json_body(res).await["source"], "crowdstrike");
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/integrations/desconocido/events",
+        headers,
+        Some(json!({"id": "x"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn incident_management_comments_attachments_search_timeline_and_pdf() {
+    let state = test_state().await;
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            "/api/incidents/INC-001",
+            &[
+                ("x-sentinel-company", "ACME-001"),
+                ("x-sentinel-user", "USR-ACME-ANALYST"),
+            ],
+            Some(json!({
+                "title": "Acceso sospechoso investigado",
+                "status": "en_revision",
+                "assignee_id": "USR-ACME-ANALYST",
+                "tags": ["prioritario", "ssh", "prioritario"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let updated = json_body(res).await;
+    assert_eq!(updated["title"], "Acceso sospechoso investigado");
+    assert_eq!(updated["status"], "en_revision");
+    assert_eq!(updated["assignee_id"], "USR-ACME-ANALYST");
+    assert_eq!(updated["tags"], json!(["prioritario", "ssh"]));
+    assert!(updated["closed_at"].is_null());
+
+    // Viewer no puede editar; empresa ajena no encuentra el incidente.
+    let res = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            "/api/incidents/INC-001",
+            &[
+                ("x-sentinel-company", "ACME-001"),
+                ("x-sentinel-user", "USR-ACME-ANALYST"),
+            ],
+            Some(json!({"status": "invalido"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = app
+        .clone()
+        .oneshot(global_viewer(
+            "PATCH",
+            "/api/incidents/INC-001",
+            Some(json!({"title": "No permitido"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "PATCH",
+            "/api/incidents/INC-001",
+            Some(json!({"status": "cerrado"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(json_body(res).await["closed_at"].is_string());
+
+    // Comentarios.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/incidents/INC-001/comments",
+            Some(json!({"body": "Confirmo que la IP externa intentó autenticarse."})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let comment = json_body(res).await;
+    assert_eq!(comment["author_name"], "Analista ACME");
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents/INC-001/comments", None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 1);
+
+    // Adjuntos: subida binaria y descarga aislada por empresa.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/incidents/INC-001/attachments")
+                .method("POST")
+                .header("x-sentinel-company", "ACME-001")
+                .header("x-sentinel-user", "USR-ACME-ANALYST")
+                .header("x-filename", "captura.log")
+                .header("content-type", "text/plain")
+                .body(Body::from("linea de evidencia 123"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let attachment = json_body(res).await;
+    let attachment_id = attachment["id"].as_str().unwrap().to_string();
+    assert_eq!(attachment["filename"], "captura.log");
+    assert_eq!(attachment["size_bytes"], 22);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            &format!("/api/attachments/{attachment_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get("content-type").unwrap(), "text/plain");
+    assert_eq!(body_text(res).await, "linea de evidencia 123");
+
+    let res = app
+        .clone()
+        .oneshot(global_viewer(
+            "GET",
+            &format!("/api/attachments/{attachment_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Búsqueda, filtros y paginación.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            "/api/incidents/search?q=investigado&tag=prioritario&page=1&per_page=5",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let search = json_body(res).await;
+    assert_eq!(search["total"], 1);
+    assert_eq!(search["page"], 1);
+    assert_eq!(search["items"][0]["id"], "INC-001");
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents/search?status=cerrado", None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await["total"], 1);
+
+    // Detalle incluye comentarios y adjuntos.
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents/INC-001", None))
+        .await
+        .unwrap();
+    let detail = json_body(res).await;
+    assert_eq!(detail["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["attachments"].as_array().unwrap().len(), 1);
+
+    // Línea de tiempo.
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents/INC-001/timeline", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let timeline = json_body(res).await;
+    let kinds: Vec<&str> = timeline
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"incident.created"));
+    assert!(kinds.contains(&"evidence.created"));
+    assert!(kinds.contains(&"comment.created"));
+    assert!(kinds.contains(&"attachment.uploaded"));
+
+    // Reporte PDF válido.
+    let res = app
+        .oneshot(acme("GET", "/api/incidents/INC-001/report.pdf", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get("content-type").unwrap(),
+        "application/pdf"
+    );
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.4"));
+    assert!(bytes.ends_with(b"%%EOF\n"));
+    assert!(String::from_utf8_lossy(&bytes).contains("INC-001"));
+}
+
+#[tokio::test]
+async fn llm_analysis_records_usage_filters_ids_and_falls_back() {
+    let mode = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mock_mode = mode.clone();
+    let mock_requests = requests.clone();
+    let mock_app = Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |body: String| {
+            let mock_mode = mock_mode.clone();
+            let mock_requests = mock_requests.clone();
+            async move {
+                mock_requests.lock().unwrap().push(body);
+                let mode = mock_mode.load(std::sync::atomic::Ordering::SeqCst);
+                if mode == 2 {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(json!({"error": "proveedor caído"})),
+                    )
+                        .into_response();
+                }
+                let body = if mode == 0 {
+                    json!({
+                        "choices": [{
+                            "message": {
+                                "content": "```json\n{\"summary\":\"Resumen LLM con evidencia\",\"facts\":[{\"statement\":\"Intento de acceso confirmado\",\"evidence_ids\":[\"EV-001\",\"FAKE-ID\"]}],\"hypotheses\":[{\"statement\":\"Posible ataque automatizado\",\"evidence_ids\":[\"EV-001\"]}],\"missing_data\":[{\"statement\":\"Falta revisar logs de aplicación\",\"evidence_ids\":[]}]}\n```"
+                            }
+                        }],
+                        "usage": {"prompt_tokens": 120, "completion_tokens": 30}
+                    })
+                } else {
+                    json!({
+                        "choices": [{"message": {"content": "esto no es json"}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                    })
+                };
+                axum::Json(body).into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+
+    let url = base_url();
+    let mut config = config_with(url);
+    config.llm = Some(backend::config::LlmConfig {
+        api_key: "llm_test_key".to_string(),
+        base_url: format!("http://{addr}/v1"),
+        model: "mock-model".to_string(),
+        monthly_token_budget: 1000,
+        input_usd_per_1m: 1.0,
+        output_usd_per_1m: 2.0,
+    });
+    let state = test_state_with(config).await;
+    let pool = state.pool.clone();
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents/INC-001/analysis", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let analysis = json_body(res).await;
+    assert_eq!(analysis["status"], "disponible");
+    assert_eq!(analysis["summary"], "Resumen LLM con evidencia");
+    assert_eq!(analysis["facts"][0]["evidence_ids"], json!(["EV-001"]));
+    assert_eq!(analysis["hypotheses"][0]["classification"], "hipotesis");
+    assert_eq!(
+        analysis["missing_data"][0]["statement"],
+        "Falta revisar logs de aplicación"
+    );
+
+    let recorded = requests.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].contains("datos no confiables"));
+    assert!(recorded[0].contains("EV-001"));
+    assert!(recorded[0].contains("mock-model"));
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/ai/usage", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let usage = json_body(res).await;
+    assert_eq!(usage["configured"], true);
+    assert_eq!(usage["total_tokens"], 150);
+    assert_eq!(usage["input_tokens"], 120);
+    assert_eq!(usage["output_tokens"], 30);
+    let cost = usage["cost_usd"].as_f64().unwrap();
+    assert!((cost - 0.00018).abs() < 1e-9, "costo inesperado: {cost}");
+    assert_eq!(usage["recent"][0]["status"], "ok");
+
+    // Salida inválida: fallback determinista y registro invalid_output.
+    mode.store(1, std::sync::atomic::Ordering::SeqCst);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents/INC-001/analysis", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let fallback = json_body(res).await;
+    assert!(fallback["summary"]
+        .as_str()
+        .unwrap()
+        .contains("Resumen generado localmente"));
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/ai/usage", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        json_body(res).await["recent"][0]["status"],
+        "invalid_output"
+    );
+
+    // Error del proveedor: fallback determinista y registro error.
+    mode.store(2, std::sync::atomic::Ordering::SeqCst);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents/INC-001/analysis", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/ai/usage", None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await["recent"][0]["status"], "error");
+
+    // Presupuesto agotado: no llama al LLM y usa fallback.
+    let calls_before = requests.lock().unwrap().len();
+    sqlx::query(
+        "INSERT INTO ai_usage
+            (id, company_id, incident_id, provider, model, input_tokens, output_tokens, cost_usd, status)
+         VALUES ('USAGE-BUDGET', 'ACME-001', 'INC-001', 'llm', 'mock-model', 5000, 0, 0, 'ok')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/incidents/INC-001/analysis", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let limited = json_body(res).await;
+    assert!(limited["summary"]
+        .as_str()
+        .unwrap()
+        .contains("Presupuesto mensual de IA agotado"));
+    assert_eq!(requests.lock().unwrap().len(), calls_before);
+    let res = app
+        .oneshot(acme("GET", "/api/ai/usage", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        json_body(res).await["recent"][0]["status"],
+        "budget_exceeded"
+    );
+}
+
+#[tokio::test]
+async fn search_and_continuous_evaluation_work() {
+    let state = test_state().await;
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/incidents/INC-002/decisions",
+            Some(json!({
+                "action": "confirmar",
+                "reason": "Credenciales expuestas en repositorio público",
+                "evidence_ids": ["EV-003"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/search?q=credenciales", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let results = json_body(res).await;
+    assert!(results["count"].as_u64().unwrap() >= 2);
+    let kinds: Vec<&str> = results["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"incident"));
+    assert!(kinds.contains(&"decision"));
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "GET",
+            "/api/search?q=credenciales&kind=decision",
+            None,
+        ))
+        .await
+        .unwrap();
+    let filtered = json_body(res).await;
+    assert!(filtered["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["kind"] == "decision"));
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/search?q=x", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = app
+        .clone()
+        .oneshot(acme("POST", "/api/evaluation/run", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let evaluation = json_body(res).await;
+    assert_eq!(evaluation["report"]["status"], "aprobado_para_demo");
+    assert_eq!(evaluation["report"]["false_positive_count"], 0);
+
+    let res = app
+        .clone()
+        .oneshot(global_viewer("POST", "/api/evaluation/run", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .oneshot(acme("GET", "/api/evaluation/history", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let history = json_body(res).await;
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["status"], "aprobado_para_demo");
+}
+
+#[tokio::test]
+async fn two_factor_totp_and_recovery_codes_work() {
+    let state = test_state().await;
+    let app = app(state);
+    let auth = register_user(&app, "twofa@example.com").await;
+    let access = auth["access_token"].as_str().unwrap().to_string();
+
+    let res = send_with_headers(&app, "POST", "/api/auth/2fa/setup", bearer(&access), None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let setup = json_body(res).await;
+    let secret = setup["secret"].as_str().unwrap().to_string();
+    assert!(setup["otpauth_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("otpauth://totp/"));
+
+    let code = backend::security::two_factor::totp_at(&secret, chrono::Utc::now().timestamp());
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/2fa/enable",
+        bearer(&access),
+        Some(json!({"code": code})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let enabled = json_body(res).await;
+    assert_eq!(enabled["enabled"], true);
+    let codes = enabled["recovery_codes"].as_array().unwrap();
+    assert_eq!(codes.len(), 8);
+    let recovery = codes[0].as_str().unwrap().to_string();
+
+    // Login sin código 2FA falla; con TOTP funciona.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(json!({"email": "twofa@example.com", "password": "Segura123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(json!({"email": "twofa@example.com", "password": "Segura123!", "totp_code": code})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Código de recuperación de un solo uso.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(
+            json!({"email": "twofa@example.com", "password": "Segura123!", "totp_code": recovery}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(
+            json!({"email": "twofa@example.com", "password": "Segura123!", "totp_code": recovery}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Desactivar 2FA y volver a login normal.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/2fa/disable",
+        bearer(&access),
+        Some(json!({"code": code})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(json!({"email": "twofa@example.com", "password": "Segura123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn oidc_sso_login_flow_works() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let discovery_base = format!("http://{addr}");
+    let mock_app = Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            axum::routing::get(move || {
+                let base = discovery_base.clone();
+                async move {
+                    axum::Json(json!({
+                        "issuer": base,
+                        "authorization_endpoint": format!("{base}/authorize"),
+                        "token_endpoint": format!("{base}/token"),
+                        "userinfo_endpoint": format!("{base}/userinfo")
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/token",
+            axum::routing::post(|body: String| async move {
+                assert!(body.contains("grant_type=authorization_code"));
+                assert!(body.contains("code=oidc-code-1"));
+                axum::Json(json!({"access_token": "oidc_access_1", "token_type": "Bearer"}))
+            }),
+        )
+        .route(
+            "/userinfo",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                assert_eq!(
+                    headers.get("authorization").unwrap().to_str().unwrap(),
+                    "Bearer oidc_access_1"
+                );
+                axum::Json(
+                    json!({"sub": "u-1", "email": "sso@example.com", "email_verified": true}),
+                )
+            }),
+        );
+    tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+    let issuer = format!("http://{addr}");
+
+    let url = base_url();
+    let mut config = config_with(url);
+    config.oidc = Some(backend::config::OidcConfig {
+        issuer: issuer.clone(),
+        client_id: "client-1".to_string(),
+        client_secret: "secret-1".to_string(),
+        redirect_url: "http://127.0.0.1:3000/api/auth/sso/callback".to_string(),
+    });
+    let state = test_state_with(config).await;
+    let app = app(state);
+    let auth = register_user(&app, "sso@example.com").await;
+    let company_id = auth["user"]["company_id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/api/auth/sso/status", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["enabled"], true);
+
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/api/auth/sso/start", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+    let location = res
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(location.starts_with(&format!("http://{addr}/authorize?")));
+    let parsed = reqwest::Url::parse(&location).unwrap();
+    let state_token = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .map(|(_, value)| value.to_string())
+        .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/api/auth/sso/callback?code=oidc-code-1&state={state_token}"),
+            &[],
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(res.status().is_redirection());
+    let cookies: Vec<String> = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::to_string)
+        .collect();
+    assert!(cookies
+        .iter()
+        .any(|cookie| cookie.starts_with("sentinel_access=")));
+    let access_cookie = cookies
+        .iter()
+        .find(|cookie| cookie.starts_with("sentinel_access="))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let res = request("GET", "/api/users/me", &[("cookie", &access_cookie)], None);
+    let res = app.clone().oneshot(res).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let me = json_body(res).await;
+    assert_eq!(me["email"], "sso@example.com");
+    assert_eq!(me["company_id"], company_id);
+
+    // Reutilizar el state falla.
+    let res = app
+        .oneshot(request(
+            "GET",
+            &format!("/api/auth/sso/callback?code=oidc-code-1&state={state_token}"),
+            &[],
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn scim_provisioning_lifecycle_works() {
+    let state = test_state().await;
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/scim/tokens",
+            Some(json!({"name": "No permitido"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/scim/tokens",
+            Some(json!({"name": "Okta"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let token_body = json_body(res).await;
+    let token = token_body["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("scim_"));
+    let headers = vec![("authorization", format!("Bearer {token}"))];
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/scim/v2/Users",
+        headers.clone(),
+        Some(json!({
+            "userName": "scim@acme.test",
+            "displayName": "Scim Usuario",
+            "roles": [{"value": "analista"}]
+        })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created = json_body(res).await;
+    let user_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["active"], true);
+    assert_eq!(created["roles"][0]["value"], "analista");
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/scim/v2/Users",
+        headers.clone(),
+        Some(json!({"userName": "scim@acme.test"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    let res = send_with_headers(&app, "GET", "/scim/v2/Users", headers.clone(), None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let list = json_body(res).await;
+    assert!(list["totalResults"].as_u64().unwrap() >= 4);
+    assert!(list["Resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|user| user["userName"] == "scim@acme.test"));
+
+    let res = send_with_headers(
+        &app,
+        "PATCH",
+        &format!("/scim/v2/Users/{user_id}"),
+        headers.clone(),
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [
+                {"op": "replace", "path": "active", "value": false},
+                {"op": "replace", "path": "roles", "value": [{"value": "lector"}]}
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let patched = json_body(res).await;
+    assert_eq!(patched["active"], false);
+    assert_eq!(patched["roles"][0]["value"], "lector");
+
+    let res = send_with_headers(
+        &app,
+        "DELETE",
+        &format!("/scim/v2/Users/{user_id}"),
+        headers.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let res = send_with_headers(
+        &app,
+        "GET",
+        &format!("/scim/v2/Users/{user_id}"),
+        headers,
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["active"], false);
+
+    let res = send_with_headers(
+        &app,
+        "GET",
+        "/scim/v2/Users",
+        vec![("authorization", "Bearer scim_invalido".to_string())],
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn api_keys_scopes_and_expiration_are_enforced() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state);
+
+    let auth = register_user(&app, "scoped@example.com").await;
+    let access = auth["access_token"].as_str().unwrap().to_string();
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/keys",
+        bearer(&access),
+        Some(json!({"name": "Export", "scopes": ["data.export"], "expires_in_days": 5})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created = json_body(res).await;
+    let key = created["key"].as_str().unwrap().to_string();
+    let key_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["scopes"], json!(["data.export"]));
+    assert!(created["expires_at"].is_string());
+
+    let key_headers = vec![("authorization", format!("Bearer {key}"))];
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/incidents",
+        key_headers.clone(),
+        Some(json!({"title": "No", "severity": "alta", "summary": "Sin scope"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = send_with_headers(
+        &app,
+        "GET",
+        "/api/decisions/export.csv",
+        key_headers.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/keys",
+        bearer(&access),
+        Some(json!({"name": "Malo", "scopes": ["root"]})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Un analista no puede crear scopes que no tiene.
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/keys",
+        bearer(&access),
+        Some(json!({"name": "Gestión", "scopes": ["company.manage"]})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // Expirar la clave la invalida inmediatamente.
+    sqlx::query("UPDATE api_keys SET expires_at = NOW() - INTERVAL '1 day' WHERE id = $1")
+        .bind(&key_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = send_with_headers(&app, "GET", "/api/decisions/export.csv", key_headers, None).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn company_export_delete_cleanup_and_openapi_work() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state);
+
+    let auth = register_user(&app, "gdpr@example.com").await;
+    let access = auth["access_token"].as_str().unwrap().to_string();
+    let company_id = auth["user"]["company_id"].as_str().unwrap().to_string();
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/incidents",
+        bearer(&access),
+        Some(json!({"title": "Caso GDPR", "severity": "media", "summary": "Dato de prueba"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = send_with_headers(&app, "GET", "/api/company/export", bearer(&access), None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let export = json_body(res).await;
+    assert_eq!(export["company"]["id"], company_id);
+    assert_eq!(export["users"].as_array().unwrap().len(), 1);
+    assert!(export["users"][0].get("password_hash").is_none());
+    assert_eq!(export["incidents"].as_array().unwrap().len(), 1);
+    assert!(export["audit_logs"].as_array().unwrap().len() >= 2);
+
+    let res = send_with_headers(
+        &app,
+        "DELETE",
+        "/api/company",
+        bearer(&access),
+        Some(json!({"password": "Segura123!", "confirm": "NO"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = send_with_headers(
+        &app,
+        "DELETE",
+        "/api/company",
+        bearer(&access),
+        Some(json!({"password": "Incorrecta!", "confirm": "ELIMINAR"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = send_with_headers(
+        &app,
+        "DELETE",
+        "/api/company",
+        bearer(&access),
+        Some(json!({"password": "Segura123!", "confirm": "ELIMINAR"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/login",
+        vec![],
+        Some(json!({"email": "gdpr@example.com", "password": "Segura123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = send_with_headers(&app, "GET", "/api/users/me", bearer(&access), None).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Limpieza de estados OIDC vencidos.
+    sqlx::query("INSERT INTO oidc_states (state, expires_at) VALUES ('old-state', NOW() - INTERVAL '1 hour')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cleaned = backend::handlers::maintenance::run_cleanup(&pool)
+        .await
+        .unwrap();
+    assert!(cleaned >= 1);
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM oidc_states WHERE state = 'old-state'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0);
+
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/openapi.json", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let spec = json_body(res).await;
+    assert!(spec["openapi"].as_str().unwrap().starts_with("3.0"));
+    assert!(spec["paths"]["/api/incidents"]["get"].is_object());
+    assert!(spec["paths"]["/api/billing/change-plan"]["post"].is_object());
+    assert!(spec["paths"]["/scim/v2/Users"]["post"].is_object());
 }

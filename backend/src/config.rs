@@ -10,6 +10,31 @@ pub struct StripeConfig {
 }
 
 #[derive(Clone, Debug)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_url: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct LlmConfig {
+    pub api_key: String,
+    pub base_url: String,
+    pub model: String,
+    pub monthly_token_budget: i64,
+    pub input_usd_per_1m: f64,
+    pub output_usd_per_1m: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct EmailConfig {
+    pub api_key: String,
+    pub from: String,
+    pub api_base: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct Config {
     pub production: bool,
     pub environment: String,
@@ -25,6 +50,10 @@ pub struct Config {
     pub log_json: bool,
     pub redis_url: Option<String>,
     pub expose_reset_links: bool,
+    pub email: Option<EmailConfig>,
+    pub storage_dir: String,
+    pub llm: Option<LlmConfig>,
+    pub oidc: Option<OidcConfig>,
 }
 
 impl Config {
@@ -78,6 +107,29 @@ impl Config {
             _ => None,
         };
 
+        let base_url = env::var("BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".to_string());
+        let oidc = match (
+            env::var("OIDC_ISSUER")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+            env::var("OIDC_CLIENT_ID")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+            env::var("OIDC_CLIENT_SECRET")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+        ) {
+            (Some(issuer), Some(client_id), Some(client_secret)) => Some(OidcConfig {
+                issuer,
+                client_id,
+                client_secret,
+                redirect_url: env::var("OIDC_REDIRECT_URL").unwrap_or_else(|_| {
+                    format!("{}/api/auth/sso/callback", base_url.trim_end_matches('/'))
+                }),
+            }),
+            _ => None,
+        };
+
         Ok(Self {
             production,
             environment,
@@ -89,7 +141,7 @@ impl Config {
             jwt_expires_secs,
             jwt_refresh_expires_secs,
             stripe,
-            base_url: env::var("BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".to_string()),
+            base_url,
             legacy_tenant_headers: parse_bool("LEGACY_TENANT_HEADERS", !production),
             seed_demo_data: parse_bool("SEED_DEMO_DATA", !production),
             log_json: env::var("LOG_FORMAT")
@@ -97,6 +149,42 @@ impl Config {
                 .unwrap_or(false),
             redis_url: env::var("REDIS_URL").ok().filter(|v| !v.trim().is_empty()),
             expose_reset_links: parse_bool("EXPOSE_RESET_LINKS", !production),
+            storage_dir: env::var("STORAGE_DIR").unwrap_or_else(|_| "./data/uploads".to_string()),
+            llm: env::var("LLM_API_KEY")
+                .or_else(|_| env::var("FREELLMAPI_API_KEY"))
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .map(|api_key| LlmConfig {
+                    api_key,
+                    base_url: env::var("LLM_BASE_URL")
+                        .or_else(|_| env::var("FREELLMAPI_BASE_URL"))
+                        .unwrap_or_else(|_| "http://127.0.0.1:3001/v1".to_string()),
+                    model: env::var("LLM_MODEL").unwrap_or_else(|_| "local-model".to_string()),
+                    monthly_token_budget: env::var("AI_MONTHLY_TOKEN_BUDGET")
+                        .ok()
+                        .and_then(|value| value.parse::<i64>().ok())
+                        .filter(|value| *value > 0)
+                        .unwrap_or(100_000),
+                    input_usd_per_1m: env::var("LLM_INPUT_USD_PER_1M")
+                        .ok()
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .unwrap_or(0.0),
+                    output_usd_per_1m: env::var("LLM_OUTPUT_USD_PER_1M")
+                        .ok()
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .unwrap_or(0.0),
+                }),
+            email: env::var("RESEND_API_KEY")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .map(|api_key| EmailConfig {
+                    api_key,
+                    from: env::var("EMAIL_FROM")
+                        .unwrap_or_else(|_| "Sentinel Ledger <onboarding@resend.dev>".to_string()),
+                    api_base: env::var("EMAIL_API_BASE")
+                        .unwrap_or_else(|_| "https://api.resend.com".to_string()),
+                }),
+            oidc,
         })
     }
 

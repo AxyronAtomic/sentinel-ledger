@@ -182,6 +182,145 @@ impl<'a> StripeClient<'a> {
             .map(|value| value.to_string());
         Ok(CheckoutSessionResponse { id, url })
     }
+
+    pub async fn create_billing_portal_session(
+        &self,
+        customer_id: &str,
+        return_url: &str,
+    ) -> AppResult<String> {
+        let form = [
+            ("customer", customer_id.to_string()),
+            ("return_url", return_url.to_string()),
+        ];
+        let response = self
+            .http
+            .post(self.endpoint("billing_portal/sessions"))
+            .bearer_auth(&self.config.secret_key)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "stripe portal request failed");
+                AppError::service_unavailable("no se pudo contactar con Stripe")
+            })?;
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        if !status.is_success() {
+            tracing::error!(%status, body = %body, "stripe portal error");
+            return Err(AppError::service_unavailable(
+                "Stripe rechazó la sesión del portal de cliente",
+            ));
+        }
+        body.get("url")
+            .and_then(|value| value.as_str())
+            .map(|value| value.to_string())
+            .ok_or_else(|| AppError::internal("respuesta de Stripe sin URL de portal"))
+    }
+
+    pub async fn change_subscription_plan(
+        &self,
+        subscription_id: &str,
+        plan: &crate::models::CheckoutPlan,
+    ) -> AppResult<()> {
+        let get_response = self
+            .http
+            .get(self.endpoint(&format!("subscriptions/{subscription_id}")))
+            .bearer_auth(&self.config.secret_key)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "stripe subscription get failed");
+                AppError::service_unavailable("no se pudo consultar la suscripción en Stripe")
+            })?;
+        let get_status = get_response.status();
+        let get_body: serde_json::Value = get_response.json().await.unwrap_or_default();
+        if !get_status.is_success() {
+            tracing::error!(%get_status, body = %get_body, "stripe subscription get error");
+            return Err(AppError::service_unavailable(
+                "Stripe rechazó la consulta de la suscripción",
+            ));
+        }
+        let item_id = get_body
+            .get("items")
+            .and_then(|items| items.get("data"))
+            .and_then(|data| data.as_array())
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("id"))
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| AppError::service_unavailable("suscripción de Stripe sin items"))?
+            .to_string();
+
+        let price_form = [
+            ("currency", "usd".to_string()),
+            ("unit_amount", plan.amount_cents.to_string()),
+            (
+                "product_data[name]",
+                format!(
+                    "{} ({})",
+                    plan.name,
+                    if plan.billing_cycle == "annual" {
+                        "anual"
+                    } else {
+                        "mensual"
+                    }
+                ),
+            ),
+            ("recurring[interval]", plan.interval.to_string()),
+        ];
+        let price_response = self
+            .http
+            .post(self.endpoint("prices"))
+            .bearer_auth(&self.config.secret_key)
+            .form(&price_form)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "stripe price create failed");
+                AppError::service_unavailable("no se pudo crear el precio en Stripe")
+            })?;
+        let price_status = price_response.status();
+        let price_body: serde_json::Value = price_response.json().await.unwrap_or_default();
+        if !price_status.is_success() {
+            tracing::error!(%price_status, body = %price_body, "stripe price error");
+            return Err(AppError::service_unavailable(
+                "Stripe rechazó la creación del precio",
+            ));
+        }
+        let price_id = price_body
+            .get("id")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| AppError::internal("respuesta de Stripe sin id de precio"))?
+            .to_string();
+
+        let update_form = [
+            ("items[0][id]", item_id),
+            ("items[0][price]", price_id),
+            ("proration_behavior", "create_prorations".to_string()),
+            ("metadata[plan]", plan.sku.clone()),
+            ("metadata[billing_cycle]", plan.billing_cycle.clone()),
+            ("metadata[seats]", plan.seats.to_string()),
+        ];
+        let update_response = self
+            .http
+            .post(self.endpoint(&format!("subscriptions/{subscription_id}")))
+            .bearer_auth(&self.config.secret_key)
+            .form(&update_form)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "stripe subscription update failed");
+                AppError::service_unavailable("no se pudo actualizar la suscripción en Stripe")
+            })?;
+        let update_status = update_response.status();
+        let update_body: serde_json::Value = update_response.json().await.unwrap_or_default();
+        if !update_status.is_success() {
+            tracing::error!(%update_status, body = %update_body, "stripe subscription update error");
+            return Err(AppError::service_unavailable(
+                "Stripe rechazó el cambio de plan",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Verifica la firma `Stripe-Signature` y devuelve el evento JSON.

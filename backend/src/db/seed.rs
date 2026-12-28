@@ -241,6 +241,20 @@ pub async fn seed_demo_data(pool: &PgPool) -> Result<bool, sqlx::Error> {
     .await?;
 
     sqlx::query(
+        "INSERT INTO subscriptions (id, company_id, plan, status, seats, period_start, period_end, cancel_at_period_end)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE) ON CONFLICT DO NOTHING",
+    )
+    .bind("SUB-GLOBAL-002")
+    .bind("GLOBAL-002")
+    .bind("SENTINEL-LEDGER-EQUIPO")
+    .bind("activa")
+    .bind(10_i32)
+    .bind(ts("2026-12-01T00:00:00Z"))
+    .bind(Utc.with_ymd_and_hms(2099, 12, 31, 23, 59, 59).unwrap())
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
         "INSERT INTO invoices (id, company_id, amount_usd, status, issued_at, due_date, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
     )

@@ -10,6 +10,7 @@ pub struct Subscription {
     pub status: String,
     pub seats: i32,
     pub billing_cycle: String,
+    pub is_trial: bool,
     pub expires_at: DateTime<Utc>,
     pub commercial_active: bool,
     pub access_enabled: bool,
@@ -24,6 +25,7 @@ pub struct SubscriptionRow {
     pub status: String,
     pub seats: i32,
     pub billing_cycle: String,
+    pub is_trial: bool,
     pub period_end: DateTime<Utc>,
     pub cancel_at_period_end: bool,
 }
@@ -42,6 +44,7 @@ impl SubscriptionRow {
             status: self.status,
             seats: self.seats,
             billing_cycle: self.billing_cycle,
+            is_trial: self.is_trial,
             expires_at: self.period_end,
             commercial_active,
             access_enabled: commercial_active && self.seats > 0,

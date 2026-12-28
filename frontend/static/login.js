@@ -20,10 +20,13 @@ document.getElementById('login-form').addEventListener('submit', async function 
   errorBox.textContent = '';
   button.disabled = true;
   try {
-    await submitJson('/api/auth/login', {
+    const totp = document.getElementById('login-totp').value.trim();
+    const payload = {
       email: document.getElementById('login-email').value,
       password: document.getElementById('login-password').value
-    });
+    };
+    if (totp) payload.totp_code = totp;
+    await submitJson('/api/auth/login', payload);
     window.location.replace(auth.safeNext());
   } catch (error) {
     errorBox.textContent = error.message || 'No se pudo iniciar sesión';
@@ -142,3 +145,14 @@ document.getElementById('accept-invite-form').addEventListener('submit', async f
     button.disabled = false;
   }
 });
+
+
+fetch('/api/auth/sso/status', { credentials: 'same-origin' })
+  .then(function (response) { return response.ok ? response.json() : { enabled: false }; })
+  .then(function (status) {
+    if (status.enabled) {
+      const section = document.getElementById('sso-login');
+      if (section) section.hidden = false;
+    }
+  })
+  .catch(function () {});

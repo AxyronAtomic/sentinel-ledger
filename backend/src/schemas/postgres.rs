@@ -20,6 +20,17 @@ pub const TABLES: &[&str] = &[
     "password_reset_tokens",
     "export_schedules",
     "export_runs",
+    "custom_roles",
+    "incident_comments",
+    "attachments",
+    "audit_logs",
+    "webhook_endpoints",
+    "webhook_deliveries",
+    "ai_usage",
+    "two_factor_recovery_codes",
+    "scim_tokens",
+    "evaluation_runs",
+    "oidc_states",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];

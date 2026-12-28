@@ -244,3 +244,43 @@ La base técnica real (auth, PostgreSQL, Stripe, métricas, Docker) está
 implementada. El lanzamiento comercial sigue requiriendo decisión humana sobre
 precio, soporte, privacidad, retención y aprobación operativa; ver
 [docs/LANZAMIENTO.md](docs/LANZAMIENTO.md).
+
+
+## Prioridades 1-5 implementadas
+
+- **Plan y plazas**: registro crea prueba real de 30 días (plan Equipo, 10 plazas);
+  las rutas operativas exigen suscripción activa (`402` si venció/canceló); las
+  invitaciones, altas por empresa y SCIM respetan el límite de plazas.
+- **Stripe completo**: checkout multi-plan con `trial_period_days=30`, cambio de
+  plan sobre suscripción existente (`POST /api/billing/change-plan`) y portal de
+  cliente (`POST /api/billing/portal-session`).
+- **Correo**: invitaciones y recuperación se envían por API compatible con Resend
+  (`RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_API_BASE`).
+- **Auditoría**: tabla `audit_logs`, consulta admin `GET /api/audit-logs`.
+- **SIEM/EDR**: adaptadores por proveedor en `POST /api/integrations/:provider/events`
+  para `wazuh`, `elastic`, `splunk`, `crowdstrike` y `sentinelone`.
+- **Webhooks salientes**: CRUD `GET/POST/DELETE /api/webhooks`, prueba
+  `POST /api/webhooks/:id/test`, entregas `GET /api/webhooks/:id/deliveries`,
+  firma HMAC `X-Sentinel-Signature`, reintentos hasta 5 intentos en el worker.
+- **Gestión de casos**: edición/asignación/etiquetas/cierre (`PATCH /api/incidents/:id`),
+  comentarios, adjuntos hasta 10 MB (`STORAGE_DIR`), búsqueda paginada
+  (`GET /api/incidents/search`), línea de tiempo y reporte PDF.
+- **IA real**: proveedor compatible OpenAI (`LLM_API_KEY`, `LLM_BASE_URL`,
+  `LLM_MODEL`), presupuesto mensual de tokens, registro de consumo/costo
+  (`GET /api/ai/usage`), validación de citas de evidencia, defensa de prompt
+  injection y fallback determinista.
+- **Búsqueda**: `GET /api/search` con full-text en español y ranking sobre
+  incidentes, decisiones y evidencias.
+- **Evaluación continua**: `POST /api/evaluation/run` y `GET /api/evaluation/history`.
+- **Seguridad empresarial**: 2FA TOTP con códigos de recuperación
+  (`/api/auth/2fa/*`), SSO OIDC (`/api/auth/sso/*`), SCIM 2.0
+  (`/scim/v2/Users`, `/api/scim/tokens`), roles personalizados
+  (`/api/custom-roles`), API keys con scopes y expiración.
+- **Privacidad y operación**: exportación total `GET /api/company/export`,
+  borrado `DELETE /api/company`, limpieza periódica de tokens/estados vencidos,
+  retención opcional (`INCIDENT_RETENTION_DAYS`).
+- **Documentación y monitoreo**: `GET /openapi.json`, dashboard
+  `monitoring/grafana-dashboard.json`, alertas `monitoring/alerts.yml`,
+  `scripts/e2e-smoke.sh` y `scripts/load-smoke.sh`.
+
+Variables nuevas documentadas en `.env.example` y `docker-compose.yml`.

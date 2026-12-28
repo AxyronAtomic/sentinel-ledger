@@ -57,6 +57,26 @@ function claimsList(claims, emptyText) {
   }).join('');
 }
 
+function commentsTable(comments) {
+  if (!comments.length) return '<p class="empty">Sin comentarios.</p>';
+  return '<table><thead><tr><th>Autor</th><th>Comentario</th><th>Fecha</th></tr></thead><tbody>' +
+    comments.map(function (comment) {
+      return '<tr><td>' + auth.escapeHtml(comment.author_name) + '</td><td>' + auth.escapeHtml(comment.body) +
+        '</td><td>' + auth.escapeHtml(auth.formatDate(comment.created_at)) + '</td></tr>';
+    }).join('') + '</tbody></table>';
+}
+
+function attachmentsTable(attachments) {
+  if (!attachments.length) return '<p class="empty">Sin adjuntos.</p>';
+  return '<table><thead><tr><th>Archivo</th><th>Tipo</th><th>Tamaño</th><th>Fecha</th></tr></thead><tbody>' +
+    attachments.map(function (attachment) {
+      return '<tr><td><a class="api-link" target="_blank" rel="noopener" href="/api/attachments/' +
+        encodeURIComponent(attachment.id) + '">' + auth.escapeHtml(attachment.filename) + '</a></td><td>' +
+        auth.escapeHtml(attachment.content_type) + '</td><td>' + auth.escapeHtml(attachment.size_bytes) +
+        ' bytes</td><td>' + auth.escapeHtml(auth.formatDate(attachment.created_at)) + '</td></tr>';
+    }).join('') + '</tbody></table>';
+}
+
 function proposalsHtml(proposals) {
   if (!proposals.length) return '<p class="empty">Sin propuestas.</p>';
   const canAdmin = currentUser && (currentUser.role === 'administrador' || currentUser.role === 'aprobador');
@@ -92,9 +112,36 @@ function renderDetail(data) {
       '<p><strong>Severidad:</strong> <span class="badge ' + sevBadge + '">' + auth.escapeHtml(data.incident.severity) + '</span></p>' +
       '<p><strong>Estado:</strong> <span class="badge ' + stBadge + '">' + auth.escapeHtml(data.incident.status) + '</span></p>' +
       '<p><strong>Empresa:</strong> ' + auth.escapeHtml(data.incident.company_id) + '</p>' +
+      '<p><strong>Responsable:</strong> ' + auth.escapeHtml(data.incident.assignee_id || 'sin asignar') + '</p>' +
+      '<p><strong>Etiquetas:</strong> ' + auth.escapeHtml((data.incident.tags || []).join(', ') || 'ninguna') + '</p>' +
       '<p><strong>Creado:</strong> ' + auth.escapeHtml(auth.formatDate(data.incident.created_at)) + '</p>' +
+      (data.incident.closed_at ? '<p><strong>Cerrado:</strong> ' + auth.escapeHtml(auth.formatDate(data.incident.closed_at)) + '</p>' : '') +
       '<p><strong>Resumen:</strong> ' + auth.escapeHtml(data.incident.summary) + '</p>' +
+      '<div class="actions"><button type="button" id="report-pdf" class="secondary">Descargar reporte PDF</button>' +
+      '<button type="button" id="timeline-load" class="secondary">Ver línea de tiempo</button></div>' +
     '</div>' +
+    '<div id="timeline-box" class="card" hidden></div>' +
+    '<h2>Comentarios</h2><div class="card">' + commentsTable(data.comments || []) +
+      '<label>Nuevo comentario<br/><textarea id="comment-body" rows="2"></textarea></label>' +
+      '<div class="actions"><button type="button" id="comment-submit">Agregar comentario</button></div>' +
+      '<p id="comment-result" class="small" role="status"></p></div>' +
+    '<h2>Adjuntos</h2><div class="card">' + attachmentsTable(data.attachments || []) +
+      '<label>Archivo (máx. 10 MB)<input type="file" id="attachment-file" /></label>' +
+      '<div class="actions"><button type="button" id="attachment-upload">Subir adjunto</button></div>' +
+      '<p id="attachment-result" class="small" role="status"></p></div>' +
+    '<h2>Editar incidente</h2><div class="card">' +
+      '<label>Título<input type="text" id="edit-title" value="' + auth.escapeHtml(data.incident.title) + '" /></label>' +
+      '<label>Resumen<textarea id="edit-summary" rows="2">' + auth.escapeHtml(data.incident.summary) + '</textarea></label>' +
+      '<label>Severidad<select id="edit-severity">' +
+        ['alta','media','baja'].map(function (v) { return '<option value="' + v + '"' + (data.incident.severity === v ? ' selected' : '') + '>' + v + '</option>'; }).join('') +
+      '</select></label>' +
+      '<label>Estado<select id="edit-status">' +
+        ['abierto','en_revision','cerrado'].map(function (v) { return '<option value="' + v + '"' + (data.incident.status === v ? ' selected' : '') + '>' + v + '</option>'; }).join('') +
+      '</select></label>' +
+      '<label>Responsable (ID de usuario)<input type="text" id="edit-assignee" value="' + auth.escapeHtml(data.incident.assignee_id || '') + '" /></label>' +
+      '<label>Etiquetas separadas por coma<input type="text" id="edit-tags" value="' + auth.escapeHtml((data.incident.tags || []).join(', ')) + '" /></label>' +
+      '<div class="actions"><button type="button" id="incident-update">Guardar cambios</button></div>' +
+      '<p id="edit-result" class="small" role="status"></p></div>' +
     '<h2>Evidencias</h2><div class="card">' + evidenceTable(data.evidences || []) + '</div>' +
     '<h2>Revisiones</h2><div class="card">' + reviewTable(data.reviews || []) + '</div>' +
     '<h2>Análisis del analista IA local</h2><div class="card">' +
@@ -122,11 +169,20 @@ function renderDetail(data) {
       '<p id="decision-result" class="small" role="status"></p>' +
     '</div>';
   document.getElementById('proposals-list').addEventListener('click', onProposalClick);
+  document.getElementById('comment-submit').addEventListener('click', submitComment);
+  document.getElementById('attachment-upload').addEventListener('click', uploadAttachment);
+  document.getElementById('incident-update').addEventListener('click', updateIncident);
+  document.getElementById('report-pdf').addEventListener('click', downloadReportPdf);
+  document.getElementById('timeline-load').addEventListener('click', loadTimeline);
   const canWrite = currentUser && (currentUser.role === 'analista' || currentUser.role === 'administrador');
   const submitButton = document.getElementById('decision-submit');
   if (!canWrite) {
     submitButton.disabled = true;
     submitButton.title = 'Requiere rol analista o administrador';
+    ['comment-submit', 'attachment-upload', 'incident-update'].forEach(function (id) {
+      const element = document.getElementById(id);
+      if (element) element.disabled = true;
+    });
   }
   submitButton.addEventListener('click', submitDecision);
   document.getElementById('decision-export').addEventListener('click', function () {
@@ -233,3 +289,106 @@ async function init() {
   }
 }
 init();
+
+
+async function submitComment() {
+  const result = document.getElementById('comment-result');
+  try {
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId) + '/comments', {
+      method: 'POST',
+      body: JSON.stringify({ body: document.getElementById('comment-body').value })
+    });
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo agregar el comentario.'));
+    await loadIncident();
+  } catch (error) {
+    result.textContent = error.message || 'No se pudo agregar el comentario.';
+    result.className = 'error';
+  }
+}
+
+async function uploadAttachment() {
+  const result = document.getElementById('attachment-result');
+  const input = document.getElementById('attachment-file');
+  const file = input.files && input.files[0];
+  if (!file) {
+    result.textContent = 'Selecciona un archivo.';
+    return;
+  }
+  try {
+    const bytes = await file.arrayBuffer();
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId) + '/attachments', {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-Filename': file.name
+      },
+      body: bytes
+    });
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo subir el adjunto.'));
+    await loadIncident();
+  } catch (error) {
+    result.textContent = error.message || 'No se pudo subir el adjunto.';
+    result.className = 'error';
+  }
+}
+
+async function updateIncident() {
+  const result = document.getElementById('edit-result');
+  const assignee = document.getElementById('edit-assignee').value.trim();
+  const tags = document.getElementById('edit-tags').value.split(',').map(function (tag) { return tag.trim(); }).filter(Boolean);
+  try {
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId), {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: document.getElementById('edit-title').value,
+        summary: document.getElementById('edit-summary').value,
+        severity: document.getElementById('edit-severity').value,
+        status: document.getElementById('edit-status').value,
+        assignee_id: assignee || null,
+        tags: tags
+      })
+    });
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo actualizar el incidente.'));
+    await loadIncident();
+  } catch (error) {
+    result.textContent = error.message || 'No se pudo actualizar el incidente.';
+    result.className = 'error';
+  }
+}
+
+async function downloadReportPdf() {
+  try {
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId) + '/report.pdf');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo generar el PDF.'));
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'sentinel-ledger-' + incidentId + '.pdf';
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    setMessage(error.message || 'No se pudo generar el PDF.', true);
+  }
+}
+
+async function loadTimeline() {
+  const box = document.getElementById('timeline-box');
+  box.hidden = false;
+  box.innerHTML = '<p class="small">Cargando línea de tiempo...</p>';
+  try {
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId) + '/timeline');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo cargar la línea de tiempo.'));
+    const events = await response.json();
+    box.innerHTML = events.length
+      ? '<table><thead><tr><th>Fecha</th><th>Tipo</th><th>Detalle</th><th>Actor</th></tr></thead><tbody>' +
+        events.map(function (event) {
+          return '<tr><td>' + auth.escapeHtml(auth.formatDate(event.at)) + '</td><td>' +
+            auth.escapeHtml(event.kind) + '</td><td>' + auth.escapeHtml(event.title) + '</td><td>' +
+            auth.escapeHtml(event.actor || '') + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin eventos.</p>';
+  } catch (error) {
+    box.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudo cargar la línea de tiempo.') + '</p>';
+  }
+}

@@ -162,6 +162,16 @@ pub async fn apply_payment(
         .await?;
     }
     tx.commit().await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "payment.applied",
+        "invoice",
+        &invoice_id_found,
+        serde_json::json!({"status": payload.status, "idempotency_key": idempotency_key}),
+    )
+    .await;
     Ok(Json(event))
 }
 
@@ -253,6 +263,20 @@ pub async fn create_checkout(
             selected_plan.as_ref(),
         )
         .await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "billing.checkout_created",
+        "company",
+        &tenant.company_id,
+        serde_json::json!({
+            "plan": selected_plan.as_ref().map(|plan| plan.sku.clone()),
+            "billing_cycle": selected_plan.as_ref().map(|plan| plan.billing_cycle.clone()),
+            "session_id": session.id
+        }),
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "id": session.id,
         "url": session.url,
@@ -260,5 +284,124 @@ pub async fn create_checkout(
         "plan": selected_plan.as_ref().map(|plan| plan.sku.clone()),
         "billing_cycle": selected_plan.as_ref().map(|plan| plan.billing_cycle.clone()),
         "amount_usd": selected_plan.as_ref().map(|plan| plan.amount_cents as f64 / 100.0),
+    })))
+}
+
+pub async fn create_billing_portal(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !tenant.can_manage_company() {
+        return Err(AppError::forbidden("se requiere rol administrador"));
+    }
+    let stripe_config = state
+        .config
+        .stripe
+        .as_ref()
+        .ok_or_else(|| AppError::service_unavailable("Stripe no está configurado"))?;
+    let customer_id: Option<String> =
+        sqlx::query_scalar("SELECT stripe_customer_id FROM companies WHERE id = $1")
+            .bind(&tenant.company_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    let customer_id = customer_id.ok_or_else(|| {
+        AppError::conflict("la empresa aún no tiene cliente de Stripe; inicia un checkout primero")
+    })?;
+    let client = StripeClient::new(&state.http, stripe_config);
+    let return_url = format!("{}/portal", state.config.base_url.trim_end_matches('/'));
+    let url = client
+        .create_billing_portal_session(&customer_id, &return_url)
+        .await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "billing.portal_opened",
+        "company",
+        &tenant.company_id,
+        serde_json::json!({"customer_id": customer_id}),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "url": url })))
+}
+
+pub async fn change_plan(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Json(payload): Json<CheckoutRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !tenant.can_manage_company() {
+        return Err(AppError::forbidden("se requiere rol administrador"));
+    }
+    let plan_name = payload
+        .plan
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::bad_request("plan requerido"))?;
+    let cycle = payload
+        .billing_cycle
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("monthly");
+    let plan = crate::models::resolve_checkout_plan(plan_name, cycle)
+        .ok_or_else(|| AppError::bad_request("plan o ciclo inválido"))?;
+    let stripe_config = state
+        .config
+        .stripe
+        .as_ref()
+        .ok_or_else(|| AppError::service_unavailable("Stripe no está configurado"))?;
+    let subscription: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id, stripe_subscription_id FROM subscriptions
+         WHERE company_id = $1 AND stripe_subscription_id IS NOT NULL
+           AND status IN ('activa', 'vencida', 'pendiente')
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&tenant.company_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((subscription_id, Some(stripe_subscription_id))) = subscription else {
+        return Err(AppError::conflict(
+            "no hay una suscripción de Stripe que modificar; usa /api/billing/checkout",
+        ));
+    };
+    let client = StripeClient::new(&state.http, stripe_config);
+    client
+        .change_subscription_plan(&stripe_subscription_id, &plan)
+        .await?;
+    let updated = sqlx::query_as::<_, crate::models::SubscriptionRow>(
+        "UPDATE subscriptions
+         SET plan = $1, billing_cycle = $2, seats = $3, is_trial = FALSE,
+             status = 'activa', cancel_at_period_end = FALSE
+         WHERE id = $4
+         RETURNING id, company_id, plan, status, seats, billing_cycle, is_trial, period_end, cancel_at_period_end",
+    )
+    .bind(&plan.sku)
+    .bind(&plan.billing_cycle)
+    .bind(plan.seats)
+    .bind(&subscription_id)
+    .fetch_one(&state.pool)
+    .await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "billing.plan_changed",
+        "subscription",
+        &updated.id,
+        serde_json::json!({
+            "plan": plan.sku,
+            "billing_cycle": plan.billing_cycle,
+            "seats": plan.seats
+        }),
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "subscription": updated.into_subscription(),
+        "plan": plan.sku,
+        "billing_cycle": plan.billing_cycle,
+        "seats": plan.seats
     })))
 }

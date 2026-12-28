@@ -4,6 +4,7 @@ use crate::{
     models::{CreatedInvitation, Invitation, InviteUserRequest, UpdateUserRole, User},
     schemas::postgres::is_valid_role,
     security::{api_key::hash_secret, password::validate_email},
+    services::email::send_invitation,
     AppState,
 };
 use axum::{
@@ -22,7 +23,7 @@ pub async fn list_users(
         return Err(AppError::forbidden("se requiere rol administrador"));
     }
     let users = sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, created_at
+        "SELECT id, company_id, name, role, email, custom_role_id, created_at
          FROM users WHERE company_id = $1 ORDER BY created_at, email",
     )
     .bind(&tenant.company_id)
@@ -40,15 +41,38 @@ pub async fn update_user_role(
     if !tenant.can_manage_company() {
         return Err(AppError::forbidden("se requiere rol administrador"));
     }
-    let role = payload.role.trim();
-    if !is_valid_role(role) {
-        return Err(AppError::bad_request(
-            "rol inválido; usa lector, analista, aprobador o administrador",
-        ));
-    }
+    let custom_role_id = payload
+        .custom_role_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let role = if let Some(custom_role_id) = custom_role_id {
+        let base_role: Option<String> = sqlx::query_scalar(
+            "SELECT base_role FROM custom_roles WHERE id = $1 AND company_id = $2",
+        )
+        .bind(custom_role_id)
+        .bind(&tenant.company_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        base_role.ok_or_else(|| AppError::not_found("rol personalizado no encontrado"))?
+    } else {
+        let value = payload
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| AppError::bad_request("role o custom_role_id requerido"))?;
+        if !is_valid_role(value) {
+            return Err(AppError::bad_request(
+                "rol inválido; usa lector, analista, aprobador o administrador",
+            ));
+        }
+        value.to_string()
+    };
+
     let mut tx = state.pool.begin().await?;
     let target = sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, created_at
+        "SELECT id, company_id, name, role, email, custom_role_id, created_at
          FROM users WHERE id = $1 AND company_id = $2 FOR UPDATE",
     )
     .bind(&user_id)
@@ -57,7 +81,7 @@ pub async fn update_user_role(
     .await?
     .ok_or_else(|| AppError::not_found("usuario no encontrado"))?;
 
-    if target.role == "administrador" && role != "administrador" {
+    if target.role == "administrador" && role != "administrador" && custom_role_id.is_none() {
         let admins: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM users WHERE company_id = $1 AND role = 'administrador'",
         )
@@ -72,15 +96,27 @@ pub async fn update_user_role(
     }
 
     let updated = sqlx::query_as::<_, User>(
-        "UPDATE users SET role = $1 WHERE id = $2 AND company_id = $3
-         RETURNING id, company_id, name, role, email, created_at",
+        "UPDATE users SET role = $1, custom_role_id = $2
+         WHERE id = $3 AND company_id = $4
+         RETURNING id, company_id, name, role, email, custom_role_id, created_at",
     )
-    .bind(role)
+    .bind(&role)
+    .bind(custom_role_id)
     .bind(&user_id)
     .bind(&tenant.company_id)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "user.role_changed",
+        "user",
+        &updated.id,
+        serde_json::json!({"role": updated.role, "custom_role_id": updated.custom_role_id}),
+    )
+    .await;
     Ok(Json(updated))
 }
 
@@ -115,6 +151,30 @@ pub async fn create_invitation(
     if !is_valid_role(role) {
         return Err(AppError::bad_request(
             "rol inválido; usa lector, analista, aprobador o administrador",
+        ));
+    }
+    let subscription: Option<(i32, chrono::DateTime<Utc>)> = sqlx::query_as(
+        "SELECT seats, period_end FROM subscriptions
+         WHERE company_id = $1 AND status = 'activa' AND period_end > NOW()
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&tenant.company_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((seats, _)) = subscription else {
+        return Err(AppError::new(
+            StatusCode::PAYMENT_REQUIRED,
+            "suscripción inactiva o vencida",
+        ));
+    };
+    let used: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE company_id = $1 AND is_active = TRUE")
+            .bind(&tenant.company_id)
+            .fetch_one(&state.pool)
+            .await?;
+    if used >= seats as i64 {
+        return Err(AppError::conflict(
+            "la empresa alcanzó el límite de plazas de su plan",
         ));
     }
     let user_exists: bool =
@@ -165,6 +225,20 @@ pub async fn create_invitation(
         "{}/login?invite_token={token}",
         state.config.base_url.trim_end_matches('/')
     );
+    let mut email_sent = false;
+    if let Some(email_config) = state.config.email.as_ref() {
+        email_sent = send_invitation(&state.http, email_config, &email, &invite_url, role).await;
+    }
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "invitation.created",
+        "invitation",
+        &invitation_id,
+        serde_json::json!({"email": email, "role": role, "email_sent": email_sent}),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(CreatedInvitation {
@@ -201,5 +275,15 @@ pub async fn revoke_invitation(
             "invitación no encontrada o ya utilizada",
         ));
     }
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "invitation.revoked",
+        "invitation",
+        &invitation_id,
+        serde_json::json!({}),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }

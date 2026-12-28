@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod db;
@@ -56,24 +57,34 @@ impl AppState {
 pub fn app(state: AppState) -> Router {
     use handlers::*;
 
-    let protected = Router::new()
-        .route("/api/users/me", get(auth::routes::me))
-        .route("/api/users", get(users::list_users))
-        .route("/api/users/:id/role", patch(users::update_user_role))
-        .route(
-            "/api/users/invitations",
-            get(users::list_invitations).post(users::create_invitation),
-        )
-        .route(
-            "/api/users/invitations/:id",
-            axum::routing::delete(users::revoke_invitation),
-        )
-        .route("/api/context", get(portal::get_context))
+    let operational = Router::new()
         .route(
             "/api/incidents",
             get(incidents::list_incidents).post(incidents::create_incident),
         )
-        .route("/api/incidents/:id", get(incidents::get_incident))
+        .route(
+            "/api/incidents/:id",
+            get(incidents::get_incident).patch(incidents::update_incident),
+        )
+        .route("/api/incidents/search", get(incidents::search_incidents))
+        .route(
+            "/api/incidents/:id/comments",
+            get(incidents::list_comments).post(incidents::add_comment),
+        )
+        .route("/api/incidents/:id/timeline", get(incidents::get_timeline))
+        .route(
+            "/api/incidents/:id/report.pdf",
+            get(incidents::get_report_pdf),
+        )
+        .route(
+            "/api/incidents/:id/attachments",
+            post(attachments::upload_attachment)
+                .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
+        .route(
+            "/api/attachments/:id",
+            get(attachments::download_attachment),
+        )
         .route("/api/incidents/:id/analysis", get(incidents::get_analysis))
         .route(
             "/api/incidents/:id/evidences",
@@ -103,30 +114,19 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/approvals", get(proposals::list_approval_decisions))
         .route("/api/evaluation", get(evaluation::get_evaluation))
-        .route("/api/catalog", get(catalog::get_catalog))
-        .route("/api/subscriptions", get(subscriptions::list_subscriptions))
+        .route("/api/evaluation/run", post(evaluation::run_evaluation))
         .route(
-            "/api/subscriptions/:company_id/action",
-            post(subscriptions::apply_subscription_action),
+            "/api/evaluation/history",
+            get(evaluation::evaluation_history),
         )
-        .route("/api/access", get(portal::get_access))
-        .route("/api/invoices", get(billing::list_invoices))
-        .route("/api/invoices/:id/payments", post(billing::apply_payment))
-        .route("/api/payment-events", get(billing::list_payment_events))
-        .route("/api/payment-intents", get(billing::list_payment_intents))
-        .route("/api/billing/checkout", post(billing::create_checkout))
-        .route("/api/portal", get(portal::customer_portal))
-        .route(
-            "/api/keys",
-            get(api_keys::list_api_keys).post(api_keys::create_api_key),
-        )
-        .route(
-            "/api/keys/:id",
-            axum::routing::delete(api_keys::revoke_api_key),
-        )
+        .route("/api/search", get(search::search))
         .route(
             "/api/integrations/events",
             get(integrations::list_events).post(integrations::ingest_event),
+        )
+        .route(
+            "/api/integrations/:provider/events",
+            post(integrations::ingest_provider_event),
         )
         .route(
             "/api/exports/schedules",
@@ -142,6 +142,95 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/exports/schedules/:id/runs", get(exports::list_runs))
         .route("/api/exports/runs/:id/download", get(exports::download_run))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::subscription::require_active_access,
+        ));
+
+    let account = Router::new()
+        .route("/api/users/me", get(auth::routes::me))
+        .route("/api/auth/2fa/setup", post(two_factor::setup))
+        .route("/api/auth/2fa/enable", post(two_factor::enable))
+        .route("/api/auth/2fa/disable", post(two_factor::disable))
+        .route("/api/users", get(users::list_users))
+        .route("/api/users/:id/role", patch(users::update_user_role))
+        .route(
+            "/api/users/invitations",
+            get(users::list_invitations).post(users::create_invitation),
+        )
+        .route(
+            "/api/users/invitations/:id",
+            axum::routing::delete(users::revoke_invitation),
+        )
+        .route(
+            "/api/custom-roles",
+            get(custom_roles::list_custom_roles).post(custom_roles::create_custom_role),
+        )
+        .route(
+            "/api/custom-roles/:id",
+            patch(custom_roles::update_custom_role).delete(custom_roles::delete_custom_role),
+        )
+        .route("/api/audit-logs", get(audit::list_audit_logs))
+        .route("/api/context", get(portal::get_context))
+        .route("/api/catalog", get(catalog::get_catalog))
+        .route("/api/subscriptions", get(subscriptions::list_subscriptions))
+        .route(
+            "/api/subscriptions/:company_id/action",
+            post(subscriptions::apply_subscription_action),
+        )
+        .route("/api/access", get(portal::get_access))
+        .route("/api/invoices", get(billing::list_invoices))
+        .route("/api/invoices/:id/payments", post(billing::apply_payment))
+        .route("/api/payment-events", get(billing::list_payment_events))
+        .route("/api/payment-intents", get(billing::list_payment_intents))
+        .route("/api/billing/checkout", post(billing::create_checkout))
+        .route("/api/billing/change-plan", post(billing::change_plan))
+        .route(
+            "/api/billing/portal-session",
+            post(billing::create_billing_portal),
+        )
+        .route("/api/portal", get(portal::customer_portal))
+        .route("/api/ai/usage", get(ai::usage_summary))
+        .route(
+            "/api/keys",
+            get(api_keys::list_api_keys).post(api_keys::create_api_key),
+        )
+        .route(
+            "/api/keys/:id",
+            axum::routing::delete(api_keys::revoke_api_key),
+        )
+        .route(
+            "/api/webhooks",
+            get(webhook_endpoints::list_endpoints).post(webhook_endpoints::create_endpoint),
+        )
+        .route(
+            "/api/webhooks/:id",
+            axum::routing::delete(webhook_endpoints::delete_endpoint),
+        )
+        .route(
+            "/api/webhooks/:id/deliveries",
+            get(webhook_endpoints::list_deliveries),
+        )
+        .route(
+            "/api/webhooks/:id/test",
+            post(webhook_endpoints::test_endpoint),
+        )
+        .route(
+            "/api/scim/tokens",
+            get(scim::list_tokens).post(scim::create_token),
+        )
+        .route(
+            "/api/scim/tokens/:id",
+            axum::routing::delete(scim::revoke_token),
+        )
+        .route("/api/company/export", get(maintenance::export_company))
+        .route(
+            "/api/company",
+            axum::routing::delete(maintenance::delete_company),
+        );
+
+    let protected = account
+        .merge(operational)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::middleware::require_auth,
@@ -169,8 +258,12 @@ pub fn app(state: AppState) -> Router {
 
     let public = Router::new()
         .route("/health", get(health::health))
+        .route("/openapi.json", get(openapi::openapi_json))
         .route("/metrics", get(health::metrics))
         .route("/api/auth/refresh", post(auth::routes::refresh))
+        .route("/api/auth/sso/status", get(sso::status))
+        .route("/api/auth/sso/start", get(sso::start))
+        .route("/api/auth/sso/callback", get(sso::callback))
         .route("/api/auth/logout", post(auth::routes::logout))
         .route("/api/stripe/webhooks", post(webhooks::stripe_webhook))
         .route("/", get(pages::incidents_page_handler))
@@ -179,6 +272,20 @@ pub fn app(state: AppState) -> Router {
         .route("/portal", get(pages::customer_portal_page))
         .route("/comercial", get(pages::commercial_page))
         .route("/static/*name", get(pages::static_asset))
+        .route(
+            "/scim/v2/ServiceProviderConfig",
+            get(scim::service_provider_config),
+        )
+        .route(
+            "/scim/v2/Users",
+            get(scim::list_users).post(scim::create_user),
+        )
+        .route(
+            "/scim/v2/Users/:id",
+            get(scim::get_user)
+                .patch(scim::patch_user)
+                .delete(scim::delete_user),
+        )
         .merge(auth_public);
 
     Router::new()

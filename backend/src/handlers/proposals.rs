@@ -94,6 +94,23 @@ pub async fn decide_proposal(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "proposal.decided",
+        "proposal",
+        &proposal.id,
+        serde_json::json!({"action": decision.action}),
+    )
+    .await;
+    crate::services::outbound::dispatch_event(
+        &state,
+        &tenant.company_id,
+        "approval.decided",
+        serde_json::to_value(&decision).unwrap_or_default(),
+    )
+    .await;
     Ok(Json(decision))
 }
 
