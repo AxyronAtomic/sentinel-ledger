@@ -284,3 +284,18 @@ precio, soporte, privacidad, retención y aprobación operativa; ver
   `scripts/e2e-smoke.sh` y `scripts/load-smoke.sh`.
 
 Variables nuevas documentadas en `.env.example` y `docker-compose.yml`.
+
+
+## Brechas funcionales cerradas
+
+- **Ingesta inteligente**: reglas por fuente/título/severidad/etiquetas (`/api/ingest-rules`) y correlación de alertas en el mismo incidente durante 24 h.
+- **Notificaciones**: canales Slack, Teams y correo (`/api/notification-channels`) con prueba y entregas registradas.
+- **SSO/SCIM completos**: mapeo de grupos a roles, JIT (`OIDC_AUTO_PROVISION`) y SCIM Groups (`/scim/v2/Groups`).
+- **Almacenamiento**: adjuntos locales o S3/MinIO con firma AWS SigV4.
+- **Cola de trabajos**: tabla `jobs`, worker dedicado y procesamiento desacoplado de exportaciones, webhooks, limpieza y reportes.
+- **Búsqueda vectorial/RAG**: `LLM_EMBEDDING_MODEL`, `POST /api/search/reindex`, `/api/search?mode=semantic`, `/api/incidents/:id/related` y `/api/incidents/:id/analysis/rag`.
+- **Facturación avanzada**: `BILLING_CURRENCY`, `STRIPE_AUTOMATIC_TAX`, `POST /api/billing/seats`, PDF en `GET /api/invoices/:id/pdf`.
+- **Caso y aprobaciones**: `POST /api/incidents/:id/proposals` con `required_approvals`, plantillas `/api/case-templates`, SLA `GET /api/sla/overdue`.
+- **Reportes y analítica**: `/api/reports/executive`, `/api/reports/schedules`, `/api/analytics/overview`, `/api/audit-logs/export.csv`.
+- **PWA y UX**: manifest, service worker offline, modo oscuro, i18n ES/EN y onboarding.
+- **Cumplimiento**: ver [docs/DPA.md](docs/DPA.md) y [docs/CUMPLIMIENTO.md](docs/CUMPLIMIENTO.md).

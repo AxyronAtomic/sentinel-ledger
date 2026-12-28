@@ -7,6 +7,7 @@ pub struct Invoice {
     pub id: String,
     pub company_id: String,
     pub amount_usd: i64,
+    pub currency: String,
     pub status: String,
     pub issued_at: DateTime<Utc>,
     pub due_at: DateTime<Utc>,

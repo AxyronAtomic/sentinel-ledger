@@ -36,6 +36,22 @@ pub struct IntegrationEventResult {
     pub source: String,
     pub external_id: String,
     pub duplicate: bool,
+    pub grouped: bool,
+}
+
+fn title_fingerprint(title: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for word in title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        words.push(word.chars().take(24).collect());
+        if words.len() >= 8 {
+            break;
+        }
+    }
+    words.join("-")
 }
 
 fn normalize_severity(raw: &str) -> &'static str {
@@ -116,6 +132,34 @@ async fn ingest_normalized(
         )),
         None => None,
     };
+    let mut severity = severity;
+    let mut rule_tags: Vec<String> = Vec::new();
+    let rules: Vec<(String, String, String, Vec<String>)> = sqlx::query_as(
+        "SELECT source, title_contains, severity_override, tags
+         FROM ingest_rules WHERE company_id = $1 AND enabled = TRUE",
+    )
+    .bind(&tenant.company_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let title_lower = title.to_lowercase();
+    for (rule_source, contains, severity_override, tags) in rules {
+        if !rule_source.is_empty() && rule_source != source {
+            continue;
+        }
+        if !contains.is_empty() && !title_lower.contains(&contains) {
+            continue;
+        }
+        if !severity_override.is_empty() {
+            severity = severity_override;
+        }
+        for tag in tags {
+            if rule_tags.len() < 10 && !rule_tags.contains(&tag) {
+                rule_tags.push(tag);
+            }
+        }
+    }
+    let fingerprint = title_fingerprint(&title);
 
     let mut tx = state.pool.begin().await?;
     let existing: Option<String> = sqlx::query_scalar(
@@ -146,20 +190,104 @@ async fn ingest_normalized(
                 source,
                 external_id,
                 duplicate: true,
+                grouped: false,
+            }),
+        ));
+    }
+
+    // Correlación: misma fuente y título normalizado dentro de 24 h en un caso abierto.
+    let grouped_incident: Option<String> = sqlx::query_scalar(
+        "SELECT e.incident_id
+         FROM integration_events e JOIN incidents i ON i.id = e.incident_id
+         WHERE e.company_id = $1 AND e.source = $2 AND e.fingerprint = $3
+           AND e.created_at > NOW() - INTERVAL '24 hours'
+           AND i.status <> 'cerrado'
+         ORDER BY e.created_at DESC LIMIT 1",
+    )
+    .bind(&tenant.company_id)
+    .bind(&source)
+    .bind(&fingerprint)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(incident_id) = grouped_incident {
+        if let Some((kind, description, content)) = evidence {
+            let evidence_id = format!("EV-{}", &Uuid::new_v4().simple().to_string()[..12]);
+            sqlx::query(
+                "INSERT INTO evidences (id, incident_id, kind, description, content)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(&evidence_id)
+            .bind(&incident_id)
+            .bind(&kind)
+            .bind(&description)
+            .bind(&content)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("UPDATE incidents SET updated_at = NOW() WHERE id = $1")
+            .bind(&incident_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO integration_events (id, company_id, source, external_id, incident_id, fingerprint)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&tenant.company_id)
+        .bind(&source)
+        .bind(&external_id)
+        .bind(&incident_id)
+        .bind(&fingerprint)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        crate::audit::record(
+            &state.pool,
+            &tenant.company_id,
+            Some(&tenant.user_id),
+            "integration.grouped",
+            "incident",
+            &incident_id,
+            serde_json::json!({"source": source, "external_id": external_id}),
+        )
+        .await;
+        crate::services::outbound::dispatch_event(
+            state,
+            &tenant.company_id,
+            "integration.ingested",
+            serde_json::json!({
+                "incident_id": incident_id,
+                "source": source,
+                "external_id": external_id,
+                "title": title,
+                "severity": severity,
+                "grouped": true
+            }),
+        )
+        .await;
+        return Ok((
+            StatusCode::OK,
+            Json(IntegrationEventResult {
+                incident_id,
+                source,
+                external_id,
+                duplicate: false,
+                grouped: true,
             }),
         ));
     }
 
     let incident_id = format!("INC-{}", &Uuid::new_v4().simple().to_string()[..12]);
     sqlx::query(
-        "INSERT INTO incidents (id, company_id, title, severity, status, summary)
-         VALUES ($1, $2, $3, $4, 'abierto', $5)",
+        "INSERT INTO incidents (id, company_id, title, severity, status, summary, tags)
+         VALUES ($1, $2, $3, $4, 'abierto', $5, $6)",
     )
     .bind(&incident_id)
     .bind(&tenant.company_id)
     .bind(&title)
     .bind(&severity)
     .bind(&summary)
+    .bind(&rule_tags)
     .execute(&mut *tx)
     .await?;
 
@@ -180,14 +308,15 @@ async fn ingest_normalized(
 
     let mapping_id = Uuid::new_v4().to_string();
     sqlx::query(
-        "INSERT INTO integration_events (id, company_id, source, external_id, incident_id)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO integration_events (id, company_id, source, external_id, incident_id, fingerprint)
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(&mapping_id)
     .bind(&tenant.company_id)
     .bind(&source)
     .bind(&external_id)
     .bind(&incident_id)
+    .bind(&fingerprint)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -221,6 +350,7 @@ async fn ingest_normalized(
             source,
             external_id,
             duplicate: false,
+            grouped: false,
         }),
     ))
 }

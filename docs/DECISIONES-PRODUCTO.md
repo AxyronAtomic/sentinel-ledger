@@ -156,3 +156,18 @@ Implementado como continuación del bloque de decisiones:
 Siguen dependiendo de infraestructura/credenciales externas: dominio+TLS,
 Stripe de producción, backups automatizados, proveedor de correo verificado,
 facturación fiscal y soporte humano.
+
+
+## 8. Brechas funcionales cerradas
+
+- Conectores directos por adaptadores y reglas de ingesta/correlación por huella de título en ventana de 24 h.
+- Notificaciones Slack/Teams/correo por evento con historial de entregas.
+- SSO OIDC con mapeo de grupos a roles y aprovisionamiento JIT controlado; SCIM Users y Groups.
+- Adjuntos con almacenamiento local o S3/MinIO (firma SigV4).
+- Cola de trabajos en PostgreSQL con worker dedicado y CLI de worker.
+- Búsqueda vectorial con embeddings (`document_embeddings`), reindexación y RAG con decisiones históricas citadas.
+- Facturación multi-moneda (USD/EUR/MXN), impuesto automático Stripe, cambio de plazas con prorrateo y PDF de factura.
+- Aprobaciones multinivel, plantillas de caso, SLA y alertas de vencimiento.
+- Reportes ejecutivos programados por correo, panel de analítica y exportación CSV de auditoría.
+- PWA instalable, modo oscuro, i18n base ES/EN, onboarding guiado y CI con E2E de navegador y carga.
+- Retención por plan, DPA y guía de cumplimiento/residencia.

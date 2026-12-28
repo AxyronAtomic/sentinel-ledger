@@ -152,3 +152,31 @@ pub fn canonical_billing_cycle(cycle: Option<&str>) -> &'static str {
         _ => "monthly",
     }
 }
+
+pub fn currency_rate(currency: &str) -> f64 {
+    match currency.trim().to_lowercase().as_str() {
+        "eur" => std::env::var("BILLING_RATE_EUR")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| *value > 0.0)
+            .unwrap_or(0.92),
+        "mxn" => std::env::var("BILLING_RATE_MXN")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| *value > 0.0)
+            .unwrap_or(17.5),
+        _ => 1.0,
+    }
+}
+
+pub fn convert_cents(amount_cents: i64, currency: &str) -> i64 {
+    ((amount_cents as f64) * currency_rate(currency)).round() as i64
+}
+
+pub fn plan_monthly_usd(sku: &str) -> f64 {
+    default_catalog()
+        .into_iter()
+        .find(|product| product.sku.eq_ignore_ascii_case(sku))
+        .map(|product| product.monthly_price_usd)
+        .unwrap_or(0.0)
+}

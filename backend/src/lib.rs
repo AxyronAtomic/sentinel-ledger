@@ -67,6 +67,8 @@ pub fn app(state: AppState) -> Router {
             get(incidents::get_incident).patch(incidents::update_incident),
         )
         .route("/api/incidents/search", get(incidents::search_incidents))
+        .route("/api/sla/overdue", get(incidents::sla_overdue))
+        .route("/api/search/reindex", post(search::reindex_search))
         .route(
             "/api/incidents/:id/comments",
             get(incidents::list_comments).post(incidents::add_comment),
@@ -87,6 +89,11 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/incidents/:id/analysis", get(incidents::get_analysis))
         .route(
+            "/api/incidents/:id/analysis/rag",
+            post(incidents::rag_analysis),
+        )
+        .route("/api/incidents/:id/related", get(incidents::get_related))
+        .route(
             "/api/incidents/:id/evidences",
             post(evidences::create_evidence),
         )
@@ -94,6 +101,18 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/incidents/:id/decisions",
             post(decisions::create_decision),
+        )
+        .route(
+            "/api/incidents/:id/proposals",
+            post(proposals::create_proposal),
+        )
+        .route(
+            "/api/case-templates",
+            get(case_templates::list_templates).post(case_templates::create_template),
+        )
+        .route(
+            "/api/case-templates/:id",
+            axum::routing::delete(case_templates::delete_template),
         )
         .route("/api/evidences", get(evidences::list_evidences))
         .route("/api/reviews", get(reviews::list_reviews))
@@ -120,6 +139,7 @@ pub fn app(state: AppState) -> Router {
             get(evaluation::evaluation_history),
         )
         .route("/api/search", get(search::search))
+        .route("/api/analytics/overview", get(analytics::overview))
         .route(
             "/api/integrations/events",
             get(integrations::list_events).post(integrations::ingest_event),
@@ -127,6 +147,14 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/integrations/:provider/events",
             post(integrations::ingest_provider_event),
+        )
+        .route(
+            "/api/ingest-rules",
+            get(ingest_rules::list_rules).post(ingest_rules::create_rule),
+        )
+        .route(
+            "/api/ingest-rules/:id",
+            patch(ingest_rules::update_rule).delete(ingest_rules::delete_rule),
         )
         .route(
             "/api/exports/schedules",
@@ -171,6 +199,21 @@ pub fn app(state: AppState) -> Router {
             patch(custom_roles::update_custom_role).delete(custom_roles::delete_custom_role),
         )
         .route("/api/audit-logs", get(audit::list_audit_logs))
+        .route("/api/audit-logs/export.csv", get(audit::export_audit_csv))
+        .route("/api/reports/executive", get(reports::executive_report))
+        .route(
+            "/api/reports/schedules",
+            get(reports::list_schedules).post(reports::create_schedule),
+        )
+        .route(
+            "/api/reports/schedules/:id",
+            axum::routing::delete(reports::delete_schedule),
+        )
+        .route(
+            "/api/reports/schedules/:id/run",
+            post(reports::run_schedule_now),
+        )
+        .route("/api/jobs", get(jobs::list_jobs))
         .route("/api/context", get(portal::get_context))
         .route("/api/catalog", get(catalog::get_catalog))
         .route("/api/subscriptions", get(subscriptions::list_subscriptions))
@@ -189,6 +232,8 @@ pub fn app(state: AppState) -> Router {
             "/api/billing/portal-session",
             post(billing::create_billing_portal),
         )
+        .route("/api/billing/seats", post(billing::update_seats))
+        .route("/api/invoices/:id/pdf", get(billing::invoice_pdf))
         .route("/api/portal", get(portal::customer_portal))
         .route("/api/ai/usage", get(ai::usage_summary))
         .route(
@@ -222,6 +267,18 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/scim/tokens/:id",
             axum::routing::delete(scim::revoke_token),
+        )
+        .route(
+            "/api/notification-channels",
+            get(notifications::list_channels).post(notifications::create_channel),
+        )
+        .route(
+            "/api/notification-channels/:id",
+            axum::routing::delete(notifications::delete_channel),
+        )
+        .route(
+            "/api/notification-channels/:id/test",
+            post(notifications::test_channel),
         )
         .route("/api/company/export", get(maintenance::export_company))
         .route(
@@ -272,6 +329,7 @@ pub fn app(state: AppState) -> Router {
         .route("/portal", get(pages::customer_portal_page))
         .route("/comercial", get(pages::commercial_page))
         .route("/static/*name", get(pages::static_asset))
+        .route("/sw.js", get(pages::service_worker))
         .route(
             "/scim/v2/ServiceProviderConfig",
             get(scim::service_provider_config),
@@ -285,6 +343,16 @@ pub fn app(state: AppState) -> Router {
             get(scim::get_user)
                 .patch(scim::patch_user)
                 .delete(scim::delete_user),
+        )
+        .route(
+            "/scim/v2/Groups",
+            get(scim::list_groups).post(scim::create_group),
+        )
+        .route(
+            "/scim/v2/Groups/:id",
+            get(scim::get_group)
+                .patch(scim::patch_group)
+                .delete(scim::delete_group),
         )
         .merge(auth_public);
 

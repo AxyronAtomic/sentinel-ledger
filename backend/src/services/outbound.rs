@@ -29,6 +29,8 @@ pub fn supported_event(event_type: &str) -> bool {
 /// Envía un evento a los webhooks habilitados de la empresa. Nunca falla la
 /// operación original: los errores quedan registrados en `webhook_deliveries`.
 pub async fn dispatch_event(state: &AppState, company_id: &str, event_type: &str, data: Value) {
+    crate::services::notifications::dispatch_event(state, company_id, event_type, data.clone())
+        .await;
     let endpoints: Vec<(String, String, String)> = match sqlx::query_as(
         "SELECT id, url, secret FROM webhook_endpoints
          WHERE company_id = $1 AND enabled = TRUE

@@ -17,6 +17,7 @@ pub struct Incident {
     pub assignee_id: Option<String>,
     pub tags: Vec<String>,
     pub closed_at: Option<DateTime<Utc>>,
+    pub sla_due_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -45,6 +46,8 @@ pub struct CreateIncident {
     pub assignee_id: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub template_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

@@ -74,19 +74,22 @@ fn spawn_background_worker(state: AppState) {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
-            match backend::handlers::exports::run_due_exports(&state.pool).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "exportaciones programadas generadas"),
-                Err(err) => tracing::error!(error = %err, "falló el worker de exportaciones"),
+            for job_type in [
+                "export.run",
+                "webhook.retry",
+                "maintenance.cleanup",
+                "reports.due",
+            ] {
+                if let Err(err) =
+                    backend::handlers::jobs::enqueue_if_absent(&state.pool, job_type).await
+                {
+                    tracing::error!(error = %err, job_type, "no se pudo encolar job");
+                }
             }
-            let retried = backend::services::outbound::retry_failed_deliveries(&state).await;
-            if retried > 0 {
-                tracing::info!(retried, "webhooks salientes reintentados");
-            }
-            match backend::handlers::maintenance::run_cleanup(&state.pool).await {
+            match backend::handlers::jobs::process_jobs(&state, 20).await {
                 Ok(0) => {}
-                Ok(count) => tracing::info!(count, "registros vencidos limpiados"),
-                Err(err) => tracing::error!(error = %err, "falló la limpieza periódica"),
+                Ok(count) => tracing::info!(count, "jobs procesados"),
+                Err(err) => tracing::error!(error = %err, "falló el worker de jobs"),
             }
         }
     });

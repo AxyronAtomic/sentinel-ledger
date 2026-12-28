@@ -38,6 +38,11 @@ fn wrap_line(line: &str, max_chars: usize) -> Vec<String> {
     result
 }
 
+pub fn simple_pdf(lines: &[String]) -> Vec<u8> {
+    let expanded: Vec<String> = lines.iter().flat_map(|line| wrap_line(line, 95)).collect();
+    build_pdf(&expanded)
+}
+
 fn build_pdf(lines: &[String]) -> Vec<u8> {
     let lines_per_page = 48;
     let chunks: Vec<&[String]> = if lines.is_empty() {

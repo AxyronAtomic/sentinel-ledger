@@ -15,6 +15,8 @@ pub struct SearchParams {
     pub q: String,
     #[serde(default)]
     pub kind: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 pub async fn search(
@@ -37,6 +39,49 @@ pub async fn search(
         if !matches!(kind, "incident" | "decision" | "evidence") {
             return Err(AppError::bad_request(
                 "kind inválido; usa incident, decision o evidence",
+            ));
+        }
+    }
+    let mode = params
+        .mode
+        .as_deref()
+        .unwrap_or("auto")
+        .trim()
+        .to_lowercase();
+    if !matches!(mode.as_str(), "auto" | "semantic" | "fulltext") {
+        return Err(AppError::bad_request(
+            "mode inválido; usa auto, semantic o fulltext",
+        ));
+    }
+    if mode != "fulltext" {
+        if let Some(rows) =
+            crate::services::embeddings::semantic_search(&state, &tenant.company_id, query, kind)
+                .await
+        {
+            if !rows.is_empty() || mode == "semantic" {
+                let results: Vec<serde_json::Value> = rows
+                    .into_iter()
+                    .map(|(kind, id, incident_id, title, snippet, rank)| {
+                        json!({
+                            "kind": kind,
+                            "id": id,
+                            "incident_id": incident_id,
+                            "title": title,
+                            "snippet": snippet,
+                            "rank": rank
+                        })
+                    })
+                    .collect();
+                return Ok(Json(json!({
+                    "query": query,
+                    "mode": "semantic",
+                    "count": results.len(),
+                    "results": results
+                })));
+            }
+        } else if mode == "semantic" {
+            return Err(AppError::service_unavailable(
+                "búsqueda semántica no configurada; define LLM_EMBEDDING_MODEL",
             ));
         }
     }
@@ -96,7 +141,36 @@ pub async fn search(
         .collect();
     Ok(Json(json!({
         "query": query,
+        "mode": "fulltext",
         "count": results.len(),
         "results": results
     })))
+}
+
+pub async fn reindex_search(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !tenant.can_write_operations() {
+        return Err(AppError::forbidden(
+            "se requiere rol analista o administrador",
+        ));
+    }
+    if !crate::services::embeddings::embeddings_configured(&state) {
+        return Err(AppError::service_unavailable(
+            "búsqueda semántica no configurada; define LLM_EMBEDDING_MODEL",
+        ));
+    }
+    let indexed = crate::services::embeddings::reindex_company(&state, &tenant.company_id).await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "search.reindexed",
+        "company",
+        &tenant.company_id,
+        json!({"documents": indexed}),
+    )
+    .await;
+    Ok(Json(json!({"indexed": indexed})))
 }

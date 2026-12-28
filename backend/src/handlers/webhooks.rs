@@ -334,20 +334,23 @@ async fn handle_invoice_event(state: &AppState, object: &Value, paid: bool) -> A
             .unwrap_or(0)
     };
     let amount_usd = cents.max(0) / 100;
+    let currency = string_field(object, "currency").unwrap_or_else(|| "usd".to_string());
     let status = if paid { "pagada" } else { "fallida" };
     let invoice_id = if let Some(stripe_invoice_id) = stripe_invoice_id {
         let id = format!("INV-{}", &Uuid::new_v4().simple().to_string()[..12]);
         sqlx::query_scalar::<_, String>(
             "INSERT INTO invoices
-                (id, company_id, amount_usd, status, issued_at, due_date, stripe_invoice_id)
-             VALUES ($1, $2, $3, $4, NOW(), NOW() + INTERVAL '30 days', $5)
+                (id, company_id, amount_usd, currency, status, issued_at, due_date, stripe_invoice_id)
+             VALUES ($1, $2, $3, $4, $5, NOW(), NOW() + INTERVAL '30 days', $6)
              ON CONFLICT (stripe_invoice_id) DO UPDATE
-             SET status = EXCLUDED.status, amount_usd = EXCLUDED.amount_usd
+             SET status = EXCLUDED.status, amount_usd = EXCLUDED.amount_usd,
+                 currency = EXCLUDED.currency
              RETURNING id",
         )
         .bind(&id)
         .bind(&company_id)
         .bind(amount_usd)
+        .bind(&currency)
         .bind(status)
         .bind(&stripe_invoice_id)
         .fetch_one(&state.pool)

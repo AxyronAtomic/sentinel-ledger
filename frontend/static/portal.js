@@ -44,7 +44,13 @@ async function init() {
       await loadWebhooks();
       await loadAudit();
       await loadAiUsage();
+      await loadAnalytics();
+      await loadReports();
+      await loadNotifications();
+      await loadRules();
+      await loadTemplates();
       setupAdminForms();
+      setupGapForms();
     }
   } catch (error) {
     document.getElementById('company').innerHTML =
@@ -602,6 +608,275 @@ function setupAdminForms() {
         message.textContent = error.message || 'No se pudo eliminar la empresa.';
         message.className = 'error';
         button.disabled = false;
+      }
+    };
+  }
+}
+
+
+async function loadAnalytics() {
+  const section = document.getElementById('analytics-section');
+  const target = document.getElementById('analytics-overview');
+  if (!section || !target) return;
+  section.hidden = false;
+  const res = await auth.authFetch('/api/analytics/overview');
+  if (!res.ok) {
+    target.innerHTML = '<p class="error">' + auth.escapeHtml(await auth.readError(res, 'No se pudo cargar el panel.')) + '</p>';
+    return;
+  }
+  const data = await res.json();
+  const statuses = Object.keys(data.incidents_by_status || {}).map(function (key) {
+    return key + ': ' + data.incidents_by_status[key];
+  }).join(', ') || 'sin datos';
+  target.innerHTML =
+    '<p><strong>Incidentes por estado:</strong> ' + auth.escapeHtml(statuses) + '</p>' +
+    '<p><strong>Decisiones:</strong> ' + auth.escapeHtml(data.decisions_total) + '</p>' +
+    '<p><strong>Revisiones pendientes:</strong> ' + auth.escapeHtml(data.pending_reviews) + '</p>' +
+    '<p><strong>SLA vencidos:</strong> ' + auth.escapeHtml(data.overdue_sla) + '</p>' +
+    '<p><strong>Usuarios activos:</strong> ' + auth.escapeHtml(data.active_users) + '</p>' +
+    '<p><strong>Almacenamiento:</strong> ' + auth.escapeHtml(data.storage_bytes) + ' bytes</p>' +
+    '<p><strong>IA del mes:</strong> ' + auth.escapeHtml(data.ai_tokens_month) + ' tokens / USD ' + auth.escapeHtml(Number(data.ai_cost_usd_month || 0).toFixed(4)) + '</p>';
+}
+
+async function loadReports() {
+  const section = document.getElementById('reports-section');
+  const target = document.getElementById('report-schedules-list');
+  if (!section || !target) return;
+  section.hidden = false;
+  const res = await auth.authFetch('/api/reports/schedules');
+  if (!res.ok) {
+    target.innerHTML = '<p class="error">' + auth.escapeHtml(await auth.readError(res, 'No se pudieron cargar los reportes.')) + '</p>';
+    return;
+  }
+  const schedules = await res.json();
+  if (!schedules.length) {
+    target.innerHTML = '<p class="empty">Sin reportes programados.</p>';
+    return;
+  }
+  target.innerHTML = '<table><thead><tr><th>Frecuencia</th><th>Destinatario</th><th>Próximo</th><th>Acciones</th></tr></thead><tbody>' +
+    schedules.map(function (schedule) {
+      const id = auth.escapeHtml(schedule.id);
+      return '<tr><td>' + auth.escapeHtml(schedule.frequency) + '</td><td>' + auth.escapeHtml(schedule.recipient_email) +
+        '</td><td>' + auth.escapeHtml(auth.formatDate(schedule.next_run_at)) + '</td><td>' +
+        '<button type="button" data-run-report="' + id + '">Enviar ahora</button> ' +
+        '<button type="button" class="danger" data-delete-report="' + id + '">Eliminar</button></td></tr>';
+    }).join('') + '</tbody></table>';
+  target.onclick = async function (event) {
+    const run = event.target.closest('[data-run-report]');
+    const del = event.target.closest('[data-delete-report]');
+    const message = document.getElementById('report-message');
+    try {
+      if (run) {
+        const res = await auth.authFetch('/api/reports/schedules/' + encodeURIComponent(run.getAttribute('data-run-report')) + '/run', { method: 'POST', body: '{}' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo enviar el reporte.'));
+        message.textContent = 'Reporte enviado.';
+        message.className = 'success';
+        await loadReports();
+      } else if (del) {
+        const res = await auth.authFetch('/api/reports/schedules/' + encodeURIComponent(del.getAttribute('data-delete-report')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar.'));
+        await loadReports();
+      }
+    } catch (error) {
+      message.textContent = error.message || 'No se pudo completar la operación.';
+      message.className = 'error';
+    }
+  };
+}
+
+async function loadNotifications() {
+  const section = document.getElementById('notifications-section');
+  const target = document.getElementById('notifications-list');
+  if (!section || !target) return;
+  section.hidden = false;
+  const res = await auth.authFetch('/api/notification-channels');
+  if (!res.ok) return;
+  const channels = await res.json();
+  target.innerHTML = channels.length
+    ? '<table><thead><tr><th>Canal</th><th>Destino</th><th>Eventos</th><th>Acciones</th></tr></thead><tbody>' +
+      channels.map(function (channel) {
+        const id = auth.escapeHtml(channel.id);
+        return '<tr><td>' + auth.escapeHtml(channel.kind) + '</td><td>' + auth.escapeHtml(channel.destination) + '</td><td>' +
+          auth.escapeHtml((channel.events || []).join(', ') || 'todos') + '</td><td>' +
+          '<button type="button" data-test-channel="' + id + '">Probar</button> ' +
+          '<button type="button" class="danger" data-delete-channel="' + id + '">Eliminar</button></td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin canales.</p>';
+  target.onclick = async function (event) {
+    const message = document.getElementById('notification-message');
+    const test = event.target.closest('[data-test-channel]');
+    const del = event.target.closest('[data-delete-channel]');
+    try {
+      if (test) {
+        const res = await auth.authFetch('/api/notification-channels/' + encodeURIComponent(test.getAttribute('data-test-channel')) + '/test', { method: 'POST', body: '{}' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo probar el canal.'));
+        const data = await res.json();
+        message.textContent = 'Resultado: ' + data.status;
+        message.className = data.status === 'delivered' ? 'success' : 'error';
+      } else if (del) {
+        const res = await auth.authFetch('/api/notification-channels/' + encodeURIComponent(del.getAttribute('data-delete-channel')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el canal.'));
+        await loadNotifications();
+      }
+    } catch (error) {
+      message.textContent = error.message || 'No se pudo completar la operación.';
+      message.className = 'error';
+    }
+  };
+}
+
+async function loadRules() {
+  const section = document.getElementById('rules-section');
+  const target = document.getElementById('rules-list');
+  if (!section || !target) return;
+  section.hidden = false;
+  const res = await auth.authFetch('/api/ingest-rules');
+  if (!res.ok) return;
+  const rules = await res.json();
+  target.innerHTML = rules.length
+    ? '<table><thead><tr><th>Nombre</th><th>Fuente</th><th>Título contiene</th><th>Severidad</th><th>Etiquetas</th><th>Acción</th></tr></thead><tbody>' +
+      rules.map(function (rule) {
+        return '<tr><td>' + auth.escapeHtml(rule.name) + '</td><td>' + auth.escapeHtml(rule.source || 'cualquiera') + '</td><td>' +
+          auth.escapeHtml(rule.title_contains || '-') + '</td><td>' + auth.escapeHtml(rule.severity_override || '-') + '</td><td>' +
+          auth.escapeHtml((rule.tags || []).join(', ')) + '</td><td>' +
+          '<button type="button" class="danger" data-delete-rule="' + auth.escapeHtml(rule.id) + '">Eliminar</button></td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin reglas.</p>';
+  target.onclick = async function (event) {
+    const del = event.target.closest('[data-delete-rule]');
+    if (!del) return;
+    const res = await auth.authFetch('/api/ingest-rules/' + encodeURIComponent(del.getAttribute('data-delete-rule')), { method: 'DELETE' });
+    if (res.ok) await loadRules();
+  };
+}
+
+async function loadTemplates() {
+  const section = document.getElementById('templates-section');
+  const target = document.getElementById('templates-list');
+  if (!section || !target) return;
+  section.hidden = false;
+  const res = await auth.authFetch('/api/case-templates');
+  if (!res.ok) return;
+  const templates = await res.json();
+  target.innerHTML = templates.length
+    ? '<table><thead><tr><th>Nombre</th><th>Prefijo</th><th>Severidad</th><th>Etiquetas</th><th>Acción</th></tr></thead><tbody>' +
+      templates.map(function (template) {
+        return '<tr><td>' + auth.escapeHtml(template.name) + '</td><td>' + auth.escapeHtml(template.title_prefix) + '</td><td>' +
+          auth.escapeHtml(template.default_severity) + '</td><td>' + auth.escapeHtml((template.default_tags || []).join(', ')) + '</td><td>' +
+          '<button type="button" class="danger" data-delete-template="' + auth.escapeHtml(template.id) + '">Eliminar</button></td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin plantillas.</p>';
+  target.onclick = async function (event) {
+    const del = event.target.closest('[data-delete-template]');
+    if (!del) return;
+    const res = await auth.authFetch('/api/case-templates/' + encodeURIComponent(del.getAttribute('data-delete-template')), { method: 'DELETE' });
+    if (res.ok) await loadTemplates();
+  };
+}
+
+function setupGapForms() {
+  const reportForm = document.getElementById('report-schedule-form');
+  if (reportForm) {
+    reportForm.onsubmit = async function (event) {
+      event.preventDefault();
+      const message = document.getElementById('report-message');
+      try {
+        const res = await auth.authFetch('/api/reports/schedules', {
+          method: 'POST',
+          body: JSON.stringify({
+            frequency: document.getElementById('report-frequency').value,
+            recipient_email: document.getElementById('report-email').value
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo programar el reporte.'));
+        message.textContent = 'Reporte programado.';
+        message.className = 'success';
+        reportForm.reset();
+        await loadReports();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo programar el reporte.';
+        message.className = 'error';
+      }
+    };
+  }
+  const notificationForm = document.getElementById('notification-form');
+  if (notificationForm) {
+    notificationForm.onsubmit = async function (event) {
+      event.preventDefault();
+      const message = document.getElementById('notification-message');
+      const events = document.getElementById('notification-events').value.split(',').map(function (value) { return value.trim(); }).filter(Boolean);
+      try {
+        const res = await auth.authFetch('/api/notification-channels', {
+          method: 'POST',
+          body: JSON.stringify({
+            kind: document.getElementById('notification-kind').value,
+            destination: document.getElementById('notification-destination').value,
+            events: events
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear el canal.'));
+        message.textContent = 'Canal creado.';
+        message.className = 'success';
+        notificationForm.reset();
+        await loadNotifications();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo crear el canal.';
+        message.className = 'error';
+      }
+    };
+  }
+  const ruleForm = document.getElementById('ingest-rule-form');
+  if (ruleForm) {
+    ruleForm.onsubmit = async function (event) {
+      event.preventDefault();
+      const message = document.getElementById('rule-message');
+      const tags = document.getElementById('rule-tags').value.split(',').map(function (value) { return value.trim(); }).filter(Boolean);
+      try {
+        const res = await auth.authFetch('/api/ingest-rules', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('rule-name').value,
+            source: document.getElementById('rule-source').value,
+            title_contains: document.getElementById('rule-title').value,
+            severity_override: document.getElementById('rule-severity').value,
+            tags: tags
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear la regla.'));
+        message.textContent = 'Regla creada.';
+        message.className = 'success';
+        ruleForm.reset();
+        await loadRules();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo crear la regla.';
+        message.className = 'error';
+      }
+    };
+  }
+  const templateForm = document.getElementById('template-form');
+  if (templateForm) {
+    templateForm.onsubmit = async function (event) {
+      event.preventDefault();
+      const message = document.getElementById('template-message');
+      const tags = document.getElementById('template-tags').value.split(',').map(function (value) { return value.trim(); }).filter(Boolean);
+      try {
+        const res = await auth.authFetch('/api/case-templates', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('template-name').value,
+            title_prefix: document.getElementById('template-prefix').value,
+            default_severity: document.getElementById('template-severity').value,
+            default_tags: tags
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear la plantilla.'));
+        message.textContent = 'Plantilla creada.';
+        message.className = 'success';
+        templateForm.reset();
+        await loadTemplates();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo crear la plantilla.';
+        message.className = 'error';
       }
     };
   }

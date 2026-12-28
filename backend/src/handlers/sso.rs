@@ -1,10 +1,11 @@
 use crate::{
     error::{AppError, AppResult},
     models::{AuthResponse, User},
+    schemas::postgres::is_valid_role,
     security::{
         cookies::{append_cookies, generate_csrf_token, session_cookies},
         jwt::issue_token_pair,
-        password::validate_email,
+        password::{hash_password, validate_email},
     },
     AppState,
 };
@@ -159,6 +160,33 @@ pub async fn callback(
         .and_then(|value| value.as_str())
         .ok_or_else(|| AppError::bad_request("perfil SSO sin email"))?;
     let email = validate_email(raw_email)?;
+    let groups: Vec<String> = profile
+        .get("groups")
+        .map(|value| {
+            value
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .or_else(|| {
+                    value.as_str().map(|text| {
+                        text.split(',')
+                            .map(|part| part.trim().to_string())
+                            .collect()
+                    })
+                })
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let mapped_role: Option<String> = config
+        .group_role_map
+        .iter()
+        .find(|(group, role)| groups.iter().any(|value| value == *group) && is_valid_role(role))
+        .map(|(_, role)| role.clone());
+
     #[allow(clippy::type_complexity)]
     let row: Option<(
         String,
@@ -175,10 +203,129 @@ pub async fn callback(
     .bind(&email)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((id, company_id, name, role, email, custom_role_id, created_at)) = row else {
-        return Err(AppError::forbidden(
-            "usuario no provisionado para SSO; pide una invitación al administrador",
-        ));
+
+    let (id, company_id, name, role, email, custom_role_id, created_at) = match row {
+        Some(row) => {
+            let (id, company_id, name, current_role, email, custom_role_id, created_at) = row;
+            let mut effective_role = current_role.clone();
+            if let Some(new_role) = mapped_role.as_ref() {
+                if new_role != &current_role {
+                    if current_role == "administrador" {
+                        let admins: i64 = sqlx::query_scalar(
+                            "SELECT COUNT(*) FROM users WHERE company_id = $1 AND role = 'administrador' AND is_active = TRUE",
+                        )
+                        .bind(&company_id)
+                        .fetch_one(&state.pool)
+                        .await?;
+                        if admins <= 1 {
+                            return Err(AppError::conflict(
+                                "SSO intentaría degradar al último administrador",
+                            ));
+                        }
+                    }
+                    sqlx::query("UPDATE users SET role = $1, custom_role_id = NULL WHERE id = $2")
+                        .bind(new_role)
+                        .bind(&id)
+                        .execute(&state.pool)
+                        .await?;
+                    effective_role = new_role.clone();
+                    crate::audit::record(
+                        &state.pool,
+                        &company_id,
+                        Some(&id),
+                        "auth.sso_role_mapped",
+                        "user",
+                        &id,
+                        json!({"role": effective_role, "groups": groups}),
+                    )
+                    .await;
+                }
+            }
+            (
+                id,
+                company_id,
+                name,
+                effective_role,
+                email,
+                custom_role_id,
+                created_at,
+            )
+        }
+        None => {
+            let role = mapped_role
+                .clone()
+                .unwrap_or_else(|| config.default_role.clone());
+            let Some(company_id) = config.jit_company_id.clone() else {
+                return Err(AppError::forbidden(
+                    "usuario no provisionado para SSO; pide una invitación al administrador",
+                ));
+            };
+            if !config.auto_provision {
+                return Err(AppError::forbidden(
+                    "usuario no provisionado para SSO; pide una invitación al administrador",
+                ));
+            }
+            if !is_valid_role(&role) {
+                return Err(AppError::internal("OIDC_DEFAULT_ROLE inválido"));
+            }
+            let seat_row: Option<(i32, i32)> = sqlx::query_as(
+                "SELECT s.seats, (SELECT COUNT(*)::int FROM users u WHERE u.company_id = $1 AND u.is_active = TRUE)
+                 FROM subscriptions s
+                 WHERE s.company_id = $1 AND s.status = 'activa' AND s.period_end > NOW()
+                 ORDER BY s.created_at DESC LIMIT 1",
+            )
+            .bind(&company_id)
+            .fetch_optional(&state.pool)
+            .await?;
+            let Some((seats, used)) = seat_row else {
+                return Err(AppError::new(
+                    axum::http::StatusCode::PAYMENT_REQUIRED,
+                    "la empresa de SSO no tiene una suscripción activa",
+                ));
+            };
+            if used >= seats {
+                return Err(AppError::conflict(
+                    "la empresa alcanzó el límite de plazas de su plan",
+                ));
+            }
+            let display_name = profile
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or_else(|| email.split('@').next().unwrap_or("usuario"));
+            let user_id = Uuid::new_v4().to_string();
+            let password_hash = hash_password(format!("Sso-{}!", Uuid::new_v4().simple())).await?;
+            let created_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+                "INSERT INTO users (id, email, password_hash, role, company_id, name)
+                 VALUES ($1, $2, $3, $4, $5, $6) RETURNING created_at",
+            )
+            .bind(&user_id)
+            .bind(&email)
+            .bind(&password_hash)
+            .bind(&role)
+            .bind(&company_id)
+            .bind(display_name)
+            .fetch_one(&state.pool)
+            .await?;
+            crate::audit::record(
+                &state.pool,
+                &company_id,
+                None,
+                "auth.sso_provisioned",
+                "user",
+                &user_id,
+                json!({"email": email, "role": role, "groups": groups}),
+            )
+            .await;
+            (
+                user_id,
+                company_id,
+                display_name.to_string(),
+                role,
+                email,
+                None,
+                created_at,
+            )
+        }
     };
     let user = User {
         id: id.clone(),

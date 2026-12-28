@@ -12,6 +12,7 @@ pub struct Proposal {
     pub expected_impact: String,
     pub status: String,
     pub execution_disabled: bool,
+    pub required_approvals: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, PartialEq, Eq)]
@@ -31,4 +32,13 @@ pub struct ApprovalDecision {
 pub struct CreateApprovalDecision {
     pub action: String,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateProposal {
+    pub title: String,
+    pub scope: String,
+    pub expected_impact: String,
+    #[serde(default)]
+    pub required_approvals: Option<i32>,
 }

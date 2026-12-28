@@ -31,6 +31,15 @@ pub const TABLES: &[&str] = &[
     "scim_tokens",
     "evaluation_runs",
     "oidc_states",
+    "ingest_rules",
+    "notification_channels",
+    "notification_deliveries",
+    "scim_groups",
+    "scim_group_members",
+    "jobs",
+    "document_embeddings",
+    "case_templates",
+    "report_schedules",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];

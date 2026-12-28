@@ -1,7 +1,10 @@
 pub mod analyst;
 pub mod connectors;
 pub mod email;
+pub mod embeddings;
 pub mod llm;
+pub mod notifications;
 pub mod outbound;
 pub mod report;
+pub mod storage;
 pub mod stripe;

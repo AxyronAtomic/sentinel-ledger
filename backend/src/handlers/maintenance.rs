@@ -56,6 +56,24 @@ pub async fn run_cleanup(pool: &PgPool) -> AppResult<u64> {
                 .execute(pool)
                 .await?
                 .rows_affected();
+    } else {
+        // Retención por plan: Equipo 12 meses; Empresa y Corporativo 24 meses.
+        total += sqlx::query(
+            "DELETE FROM incidents i
+             WHERE i.updated_at < NOW() - CASE
+               WHEN COALESCE((
+                   SELECT s.plan FROM subscriptions s
+                   WHERE s.company_id = i.company_id
+                   ORDER BY s.created_at DESC LIMIT 1
+               ), 'SENTINEL-LEDGER-EQUIPO')
+               IN ('SENTINEL-LEDGER-EMPRESA', 'SENTINEL-LEDGER-CORPORATIVO')
+               THEN INTERVAL '730 days'
+               ELSE INTERVAL '365 days'
+             END",
+        )
+        .execute(pool)
+        .await?
+        .rows_affected();
     }
     Ok(total)
 }

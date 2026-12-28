@@ -72,6 +72,8 @@ impl<'a> StripeClient<'a> {
         company_id: &str,
         base_url: &str,
         plan: Option<&crate::models::CheckoutPlan>,
+        currency: &str,
+        automatic_tax: bool,
     ) -> AppResult<CheckoutSessionResponse> {
         let success_url = format!("{}/portal?checkout=success", base_url.trim_end_matches('/'));
         let cancel_url = format!("{}/portal?checkout=cancel", base_url.trim_end_matches('/'));
@@ -89,14 +91,19 @@ impl<'a> StripeClient<'a> {
             ),
             ("allow_promotion_codes".to_string(), "true".to_string()),
         ];
+        if automatic_tax {
+            form.push(("automatic_tax[enabled]".to_string(), "true".to_string()));
+            form.push(("customer_update[address]".to_string(), "auto".to_string()));
+        }
+        let currency = currency.trim().to_lowercase();
         let (plan_sku, billing_cycle, seats) = if let Some(plan) = plan {
             form.push((
                 "line_items[0][price_data][currency]".to_string(),
-                "usd".to_string(),
+                currency.clone(),
             ));
             form.push((
                 "line_items[0][price_data][unit_amount]".to_string(),
-                plan.amount_cents.to_string(),
+                crate::models::convert_cents(plan.amount_cents, &currency).to_string(),
             ));
             form.push((
                 "line_items[0][price_data][product_data][name]".to_string(),
@@ -141,6 +148,11 @@ impl<'a> StripeClient<'a> {
         form.push((
             "subscription_data[metadata][seats]".to_string(),
             seats.to_string(),
+        ));
+        form.push(("metadata[currency]".to_string(), currency.clone()));
+        form.push((
+            "subscription_data[metadata][currency]".to_string(),
+            currency,
         ));
         let response = self
             .http
@@ -221,6 +233,7 @@ impl<'a> StripeClient<'a> {
         &self,
         subscription_id: &str,
         plan: &crate::models::CheckoutPlan,
+        currency: &str,
     ) -> AppResult<()> {
         let get_response = self
             .http
@@ -250,9 +263,13 @@ impl<'a> StripeClient<'a> {
             .ok_or_else(|| AppError::service_unavailable("suscripción de Stripe sin items"))?
             .to_string();
 
+        let currency = currency.trim().to_lowercase();
         let price_form = [
-            ("currency", "usd".to_string()),
-            ("unit_amount", plan.amount_cents.to_string()),
+            ("currency", currency.clone()),
+            (
+                "unit_amount",
+                crate::models::convert_cents(plan.amount_cents, &currency).to_string(),
+            ),
             (
                 "product_data[name]",
                 format!(
@@ -299,6 +316,7 @@ impl<'a> StripeClient<'a> {
             ("metadata[plan]", plan.sku.clone()),
             ("metadata[billing_cycle]", plan.billing_cycle.clone()),
             ("metadata[seats]", plan.seats.to_string()),
+            ("metadata[currency]", currency),
         ];
         let update_response = self
             .http
@@ -317,6 +335,60 @@ impl<'a> StripeClient<'a> {
             tracing::error!(%update_status, body = %update_body, "stripe subscription update error");
             return Err(AppError::service_unavailable(
                 "Stripe rechazó el cambio de plan",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn update_subscription_quantity(
+        &self,
+        subscription_id: &str,
+        seats: i32,
+    ) -> AppResult<()> {
+        let get_response = self
+            .http
+            .get(self.endpoint(&format!("subscriptions/{subscription_id}")))
+            .bearer_auth(&self.config.secret_key)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "stripe subscription get failed");
+                AppError::service_unavailable("no se pudo consultar la suscripción en Stripe")
+            })?;
+        if !get_response.status().is_success() {
+            return Err(AppError::service_unavailable(
+                "Stripe rechazó la consulta de la suscripción",
+            ));
+        }
+        let get_body: serde_json::Value = get_response.json().await.unwrap_or_default();
+        let item_id = get_body
+            .get("items")
+            .and_then(|items| items.get("data"))
+            .and_then(|data| data.as_array())
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("id"))
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| AppError::service_unavailable("suscripción de Stripe sin items"))?
+            .to_string();
+        let form = [
+            ("items[0][id]", item_id),
+            ("items[0][quantity]", seats.to_string()),
+            ("proration_behavior", "create_prorations".to_string()),
+        ];
+        let response = self
+            .http
+            .post(self.endpoint(&format!("subscriptions/{subscription_id}")))
+            .bearer_auth(&self.config.secret_key)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "stripe subscription quantity update failed");
+                AppError::service_unavailable("no se pudo actualizar las plazas en Stripe")
+            })?;
+        if !response.status().is_success() {
+            return Err(AppError::service_unavailable(
+                "Stripe rechazó el cambio de plazas",
             ));
         }
         Ok(())

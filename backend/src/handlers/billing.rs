@@ -19,7 +19,7 @@ pub async fn list_invoices(
     Extension(tenant): Extension<TenantContext>,
 ) -> AppResult<Json<Vec<Invoice>>> {
     let invoices = sqlx::query_as::<_, Invoice>(
-        "SELECT id, company_id, amount_usd, status, issued_at, due_date AS due_at
+        "SELECT id, company_id, amount_usd, currency, status, issued_at, due_date AS due_at
          FROM invoices WHERE company_id = $1 ORDER BY created_at DESC",
     )
     .bind(&tenant.company_id)
@@ -261,6 +261,8 @@ pub async fn create_checkout(
             &tenant.company_id,
             &state.config.base_url,
             selected_plan.as_ref(),
+            &state.config.billing_currency,
+            state.config.automatic_tax,
         )
         .await?;
     crate::audit::record(
@@ -284,6 +286,9 @@ pub async fn create_checkout(
         "plan": selected_plan.as_ref().map(|plan| plan.sku.clone()),
         "billing_cycle": selected_plan.as_ref().map(|plan| plan.billing_cycle.clone()),
         "amount_usd": selected_plan.as_ref().map(|plan| plan.amount_cents as f64 / 100.0),
+        "currency": state.config.billing_currency,
+        "charge_amount_cents": selected_plan.as_ref().map(|plan| crate::models::convert_cents(plan.amount_cents, &state.config.billing_currency)),
+        "automatic_tax": state.config.automatic_tax
     })))
 }
 
@@ -353,8 +358,8 @@ pub async fn change_plan(
         .stripe
         .as_ref()
         .ok_or_else(|| AppError::service_unavailable("Stripe no está configurado"))?;
-    let subscription: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT id, stripe_subscription_id FROM subscriptions
+    let subscription: Option<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT id, stripe_subscription_id, plan FROM subscriptions
          WHERE company_id = $1 AND stripe_subscription_id IS NOT NULL
            AND status IN ('activa', 'vencida', 'pendiente')
          ORDER BY created_at DESC LIMIT 1",
@@ -362,15 +367,21 @@ pub async fn change_plan(
     .bind(&tenant.company_id)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((subscription_id, Some(stripe_subscription_id))) = subscription else {
+    let Some((subscription_id, Some(stripe_subscription_id), previous_plan)) = subscription else {
         return Err(AppError::conflict(
             "no hay una suscripción de Stripe que modificar; usa /api/billing/checkout",
         ));
     };
     let client = StripeClient::new(&state.http, stripe_config);
     client
-        .change_subscription_plan(&stripe_subscription_id, &plan)
+        .change_subscription_plan(
+            &stripe_subscription_id,
+            &plan,
+            &state.config.billing_currency,
+        )
         .await?;
+    let estimated_monthly_delta_usd = crate::models::plan_monthly_usd(&plan.sku)
+        - crate::models::plan_monthly_usd(&previous_plan);
     let updated = sqlx::query_as::<_, crate::models::SubscriptionRow>(
         "UPDATE subscriptions
          SET plan = $1, billing_cycle = $2, seats = $3, is_trial = FALSE,
@@ -402,6 +413,130 @@ pub async fn change_plan(
         "subscription": updated.into_subscription(),
         "plan": plan.sku,
         "billing_cycle": plan.billing_cycle,
-        "seats": plan.seats
+        "seats": plan.seats,
+        "previous_plan": previous_plan,
+        "currency": state.config.billing_currency,
+        "proration_behavior": "create_prorations",
+        "estimated_monthly_delta_usd": estimated_monthly_delta_usd
     })))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct SeatsRequest {
+    pub seats: i32,
+}
+
+pub async fn update_seats(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Json(payload): Json<SeatsRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !tenant.can_manage_company() {
+        return Err(AppError::forbidden("se requiere rol administrador"));
+    }
+    if !(1..=200).contains(&payload.seats) {
+        return Err(AppError::bad_request("plazas fuera de rango (1-200)"));
+    }
+    let subscription: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id, stripe_subscription_id FROM subscriptions
+         WHERE company_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&tenant.company_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((subscription_id, stripe_subscription_id)) = subscription else {
+        return Err(AppError::not_found("suscripción no encontrada"));
+    };
+    if let Some(stripe_subscription_id) = stripe_subscription_id {
+        let stripe_config = state
+            .config
+            .stripe
+            .as_ref()
+            .ok_or_else(|| AppError::service_unavailable("Stripe no está configurado"))?;
+        let client = StripeClient::new(&state.http, stripe_config);
+        client
+            .update_subscription_quantity(&stripe_subscription_id, payload.seats)
+            .await?;
+    }
+    let updated = sqlx::query_as::<_, crate::models::SubscriptionRow>(
+        "UPDATE subscriptions SET seats = $1 WHERE id = $2
+         RETURNING id, company_id, plan, status, seats, billing_cycle, is_trial, period_end, cancel_at_period_end",
+    )
+    .bind(payload.seats)
+    .bind(&subscription_id)
+    .fetch_one(&state.pool)
+    .await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "billing.seats_updated",
+        "subscription",
+        &updated.id,
+        serde_json::json!({"seats": payload.seats, "proration_behavior": "create_prorations"}),
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "subscription": updated.into_subscription(),
+        "proration_behavior": "create_prorations"
+    })))
+}
+
+pub async fn invoice_pdf(
+    Path(invoice_id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<impl axum::response::IntoResponse> {
+    use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+    #[allow(clippy::type_complexity)]
+    let row: Option<(
+        String,
+        String,
+        i64,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT i.id, c.name, i.amount_usd, i.currency, i.status, i.issued_at, i.due_date
+             FROM invoices i JOIN companies c ON c.id = i.company_id
+             WHERE i.id = $1 AND i.company_id = $2",
+    )
+    .bind(&invoice_id)
+    .bind(&tenant.company_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (id, company_name, amount, currency, status, issued_at, due_at) =
+        row.ok_or_else(|| AppError::not_found("factura no encontrada"))?;
+    let plan: Option<String> = sqlx::query_scalar(
+        "SELECT plan FROM subscriptions WHERE company_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&tenant.company_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let lines = vec![
+        "Sentinel Ledger - Factura".to_string(),
+        format!("Factura: {id}"),
+        format!("Empresa: {company_name}"),
+        format!("Plan: {}", plan.unwrap_or_else(|| "sin plan".to_string())),
+        format!("Importe: {amount} {currency}"),
+        format!("Estado: {status}"),
+        format!("Emitida: {}", issued_at.to_rfc3339()),
+        format!("Vence: {}", due_at.to_rfc3339()),
+        String::new(),
+        "Documento informativo generado por Sentinel Ledger.".to_string(),
+        "No sustituye la factura fiscal emitida por el proveedor de pagos.".to_string(),
+    ];
+    let pdf = crate::services::report::simple_pdf(&lines);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "attachment; filename=\"sentinel-ledger-{id}.pdf\""
+    )) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    Ok((StatusCode::OK, headers, pdf))
 }

@@ -44,3 +44,18 @@ details.card summary { cursor: pointer; font-weight: 600; color: #0f172a; }
 .mt-1 { margin-top: 1rem; }
 .form-spaced { margin-top: 1rem; }
 .select-multi { min-height: 90px; }
+
+@media (prefers-color-scheme: dark) {
+  body { background: #0b1220; color: #e2e8f0; }
+  header { background: #111b2e; border-color: #1e293b; }
+  .container, .card, .auth-wrap { color: #e2e8f0; }
+  .card { background: #111b2e; border-color: #1e293b; box-shadow: none; }
+  .topbar { background: #0f172a; border-color: #1e293b; }
+  input, select, textarea { background: #0b1220; color: #e2e8f0; border-color: #334155; }
+  table th, table td { border-color: #1e293b; }
+  a { color: #7dd3fc; }
+  .user-chip { background: #1e293b; color: #e2e8f0; }
+  .empty { color: #94a3b8; }
+}
+.onboarding-card { border-left: 4px solid #2563eb; }
+.onboarding-card ul { margin: 0.5rem 0; padding-left: 1.25rem; }

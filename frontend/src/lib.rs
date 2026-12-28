@@ -12,6 +12,8 @@ const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Iniciar sesión — Sentinel Ledger</title>
+<link rel="manifest" href="/static/manifest.webmanifest" />
+<meta name="theme-color" content='#0f172a' />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -100,7 +102,9 @@ const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
   </details>
 </div>
 <script src="/static/auth.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/login.js"></script>
+<script src="/static/pwa.js"></script>
 </body>
 </html>"#;
 
@@ -110,6 +114,8 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Sentinel Ledger — Incidentes</title>
+<link rel="manifest" href="/static/manifest.webmanifest" />
+<meta name="theme-color" content='#0f172a' />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -127,6 +133,17 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 </header>
 <div class="container">
 <h2>Incidentes</h2>
+<div id="onboarding-card" class="card onboarding-card">
+  <strong>Primeros pasos</strong>
+  <ul>
+    <li>Revisa un incidente y su evidencia.</li>
+    <li>Registra una decisión con motivo y evidencia citada.</li>
+    <li>Agrega un comentario o adjunto al caso.</li>
+    <li>Invita a tu equipo en el Portal y configura 2FA.</li>
+    <li>Exporta decisiones en CSV/Excel o programa un reporte.</li>
+  </ul>
+  <button type="button" id="onboarding-dismiss" class="secondary">Entendido</button>
+</div>
 <form id="incident-search-form" class="actions">
   <input type="search" id="search-q" placeholder="Buscar título o resumen" />
   <select id="search-status">
@@ -157,7 +174,10 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 </div>
 </div>
 <script src="/static/auth.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/incidents.js"></script>
+<script src="/static/onboarding.js"></script>
+<script src="/static/pwa.js"></script>
 </body>
 </html>"#;
 
@@ -167,6 +187,8 @@ const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Sentinel Ledger — Detalle del incidente</title>
+<link rel="manifest" href="/static/manifest.webmanifest" />
+<meta name="theme-color" content='#0f172a' />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -187,7 +209,9 @@ const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
 <div id="detail-body" class="card">Cargando...</div>
 </div>
 <script src="/static/auth.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/incident_detail.js"></script>
+<script src="/static/pwa.js"></script>
 </body>
 </html>"#;
 
@@ -197,6 +221,8 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Portal del cliente — Sentinel Ledger</title>
+<link rel="manifest" href="/static/manifest.webmanifest" />
+<meta name="theme-color" content='#0f172a' />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -353,6 +379,86 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <p id="gdpr-message" class="small" role="status"></p>
 </div>
 </div>
+<div id="analytics-section" hidden>
+<h2>Panel de métricas</h2>
+<div class="card" id="analytics-overview">Cargando...</div>
+</div>
+<div id="reports-section" hidden>
+<h2>Reportes ejecutivos programados</h2>
+<div class="card">
+  <form id="report-schedule-form" class="form-spaced">
+    <label>Frecuencia
+      <select id="report-frequency">
+        <option value="daily">Diaria</option>
+        <option value="weekly" selected>Semanal</option>
+        <option value="monthly">Mensual</option>
+      </select>
+    </label>
+    <label>Email destinatario
+      <input type="email" id="report-email" required />
+    </label>
+    <button type="submit" id="report-schedule-submit">Programar reporte</button>
+  </form>
+  <p id="report-message" class="small" role="status"></p>
+  <div id="report-schedules-list">Cargando...</div>
+</div>
+</div>
+<div id="notifications-section" hidden>
+<h2>Canales de notificación</h2>
+<div class="card">
+  <form id="notification-form" class="form-spaced">
+    <label>Canal
+      <select id="notification-kind">
+        <option value="slack">Slack</option>
+        <option value="teams">Teams</option>
+        <option value="email">Email</option>
+      </select>
+    </label>
+    <label>Destino (URL o email)
+      <input type="text" id="notification-destination" required />
+    </label>
+    <label>Eventos separados por coma (vacío = todos)
+      <input type="text" id="notification-events" placeholder="decision.created, incident.created" />
+    </label>
+    <button type="submit" id="notification-submit">Crear canal</button>
+  </form>
+  <p id="notification-message" class="small" role="status"></p>
+  <div id="notifications-list">Cargando...</div>
+</div>
+</div>
+<div id="rules-section" hidden>
+<h2>Reglas de ingesta</h2>
+<div class="card">
+  <form id="ingest-rule-form" class="form-spaced">
+    <label>Nombre<input type="text" id="rule-name" required /></label>
+    <label>Fuente (vacío = cualquiera)<input type="text" id="rule-source" placeholder="wazuh, elastic..." /></label>
+    <label>Título contiene<input type="text" id="rule-title" /></label>
+    <label>Severidad override
+      <select id="rule-severity"><option value="">Sin cambio</option><option value="alta">alta</option><option value="media">media</option><option value="baja">baja</option></select>
+    </label>
+    <label>Etiquetas separadas por coma<input type="text" id="rule-tags" /></label>
+    <button type="submit" id="rule-submit">Crear regla</button>
+  </form>
+  <p id="rule-message" class="small" role="status"></p>
+  <div id="rules-list">Cargando...</div>
+</div>
+</div>
+<div id="templates-section" hidden>
+<h2>Plantillas de caso</h2>
+<div class="card">
+  <form id="template-form" class="form-spaced">
+    <label>Nombre<input type="text" id="template-name" required /></label>
+    <label>Prefijo de título<input type="text" id="template-prefix" /></label>
+    <label>Severidad por defecto
+      <select id="template-severity"><option value="alta">alta</option><option value="media" selected>media</option><option value="baja">baja</option></select>
+    </label>
+    <label>Etiquetas separadas por coma<input type="text" id="template-tags" /></label>
+    <button type="submit" id="template-submit">Crear plantilla</button>
+  </form>
+  <p id="template-message" class="small" role="status"></p>
+  <div id="templates-list">Cargando...</div>
+</div>
+</div>
 <div id="exports-section" hidden>
 <h2>Exportaciones programadas</h2>
 <div class="card">
@@ -379,7 +485,9 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 </div>
 </div>
 <script src="/static/auth.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/portal.js"></script>
+<script src="/static/pwa.js"></script>
 </body>
 </html>"#;
 
@@ -428,6 +536,26 @@ pub fn static_asset(name: &str) -> Option<(&'static str, &'static str)> {
         "portal.js" => Some((
             "application/javascript; charset=utf-8",
             include_str!("../static/portal.js"),
+        )),
+        "i18n.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/i18n.js"),
+        )),
+        "onboarding.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/onboarding.js"),
+        )),
+        "pwa.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/pwa.js"),
+        )),
+        "sw.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/sw.js"),
+        )),
+        "manifest.webmanifest" => Some((
+            "application/manifest+json; charset=utf-8",
+            include_str!("../static/manifest.webmanifest"),
         )),
         _ => None,
     }
