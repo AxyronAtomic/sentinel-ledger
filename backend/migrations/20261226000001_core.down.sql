@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS approval_decisions;
+DROP TABLE IF EXISTS proposals;
+DROP TABLE IF EXISTS decisions;
+DROP TABLE IF EXISTS reviews;
+DROP TABLE IF EXISTS evidences;
+DROP TABLE IF EXISTS incidents;
+DROP TABLE IF EXISTS refresh_tokens;
+DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS companies;

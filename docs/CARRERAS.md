@@ -3,7 +3,9 @@
 
 ## Objetivo
 
-Construir Sentinel Ledger como producto independiente, con una demo funcional y un piloto evaluable. Después, conectar la gestión comercial con AXYRON Atomic Platform.
+Construir y lanzar Sentinel Ledger como producto independiente, con una demo
+funcional y un piloto evaluable. La integración comercial con AXYRON Atomic
+Platform se reserva para versiones posteriores y no bloquea la primera versión.
 
 Cyber Core queda fuera del alcance y no será una dependencia.
 
@@ -43,18 +45,20 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 ### 02. Alcance comercial
 - [x] Definir cliente objetivo y problema que resuelve el producto.
 - [x] Documentar funciones incluidas, exclusiones y soporte.
-- [x] Registrar precios piloto como hipótesis por validar.
+- [ ] Definir precio después de medir el costo de operación y el consumo de IA.
 - [ ] Aprobar el alcance de la primera versión.
 
 #### Estado real de la carrera 02
 
 - Documentado en [ALCANCE-V1.md](ALCANCE-V1.md).
 - El alcance técnico y comercial propuesto está definido.
-- El precio piloto de $500 USD por empresa y mes es una hipótesis, no una oferta.
-- Bloqueo externo: falta una aprobación humana expresa del alcance.
-- Sin credenciales ni servicios de pago utilizados.
-- Verificado localmente: documentación, estructura y ausencia de dependencias
-  comerciales reales.
+- El precio anterior fue retirado y no debe mostrarse como oferta ni condición
+  vigente.
+- Decisión del usuario: medir primero FreeLLMAPI, infraestructura, retención y
+  soporte; fijar precio después según resultados.
+- La API local responde en `http://127.0.0.1:3001`; aún falta configurar un
+  modelo y una clave nueva y ejecutar la medición sintética.
+- No se requiere Atomic Platform para desarrollar ni lanzar la primera versión.
 
 ### 03. Empresas y usuarios
 - [x] Definir empresas, usuarios y roles.
@@ -154,7 +158,7 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 ### 08. Evaluación
 - [x] Preparar casos de referencia con resultados esperados.
 - [x] Medir falsos positivos, casos omitidos y tiempo de revisión.
-- [x] Registrar costo de IA por caso.
+- [ ] Medir tokens y costo de FreeLLMAPI por caso con un modelo configurado.
 - [x] Documentar límites y resultados reproducibles.
 
 #### Estado real de la carrera 08
@@ -165,7 +169,13 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 - `/api/evaluation` reportó `aprobado_para_demo`.
 - Falsos positivos: 0.
 - Casos omitidos: 0.
-- Costo total de IA: USD 0.00.
+- La referencia determinista local registra USD 0.00; no representa costo
+  externo.
+- Implementada la ruta `POST /api/evaluation/freellmapi`: requiere habilitación
+  explícita y administrador; envía únicamente los casos sintéticos del tenant.
+- Probada con servidor simulado: tokens, latencia, fallos y métrica de evidencia
+  se procesan; no se hizo llamada al proveedor real.
+- Pendiente: configurar el modelo y una clave rotada y medir el consumo real.
 - Tiempo mediano observado: 0 ms en memoria para el analista local determinista.
 - Reproducibilidad documentada en [EVALUACION.md](EVALUACION.md).
 - Limitación: no mide precisión de modelos externos ni datos reales.
@@ -187,12 +197,13 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 - `/api/evaluation` confirmó 0 falsos positivos y 0 casos omitidos.
 - No se encontró dependencia de código hacia AXYRON Atomic Platform.
 - No se realizó integración, pago, despliegue ni modificación de Atomic Platform.
-- Las carreras 01–09 quedan implementadas y verificadas; pendiente el trabajo
-  independiente externo de la carrera 02.
+- Las carreras 01–09 quedan implementadas y verificadas para datos sintéticos;
+  la medición externa de la carrera 08 y la definición de precio de la 02 siguen
+  pendientes.
 
-## Etapa 2 — Conexión con AXYRON Atomic Platform
+## Etapa 2 — Operación comercial sintética y futuras integraciones
 
-### 10. Inventario de integración
+### 10. Inventario para integración futura
 - [ ] Revisar cuentas, catálogo, pagos y facturas existentes.
 - [x] Documentar interfaces disponibles y funciones faltantes.
 - [x] Definir qué sistema será responsable de cada dato.
@@ -203,23 +214,31 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 - Se verificó que Sentinel Ledger no contiene cuentas, catálogo, pagos ni facturas.
 - Se documentaron las interfaces locales disponibles y las integraciones faltantes.
 - Se definió la propiedad propuesta de datos operativos y comerciales.
-- Bloqueo: no hay acceso autorizado ni interfaz disponible a cuentas, catálogo,
-  pagos y facturas existentes de Atomic Platform.
+- El acceso a Atomic Platform no bloquea el desarrollo ni el lanzamiento
+  independiente.
+- La revisión de sus cuentas, catálogo, pagos y facturas queda diferida hasta
+  planificar una versión futura.
 - No se modificó ni consultó Atomic Platform.
 
 ### 11. Catálogo
 - [x] Añadir Sentinel Ledger como producto independiente.
-- [x] Publicar precios y condiciones.
+- [ ] Publicar precios y condiciones.
 - [x] Verificar que no requiere contratar Cyber Core.
 
 #### Estado real de la carrera 11
 
 - Catálogo local documentado en [CATALOGO.md](CATALOGO.md).
 - SKU: `SENTINEL-LEDGER-PILOT`.
-- Precio hipotético: USD 500 por empresa y mes, hasta 10 plazas.
+- Precio retirado y pendiente de medición de costos; ver
+  [ALCANCE-V1.md](ALCANCE-V1.md).
 - Estado: `borrador_local`; no genera cobros ni activaciones.
-- `GET /api/catalog` expone el producto y sus condiciones.
+- `GET /api/catalog` ahora informa `monthly_price_usd: null` y
+  `contracted_seats: null`; la tarifa anterior fue retirada.
+- `/comercial` explica la medición de costos y no publica precios ni habilita
+  compra o cobros.
+- La página solo existe en la aplicación local; no se ha desplegado ni publicado.
 - Pruebas verifican independencia y `cyber_core_required: false`.
+- La primera versión independiente no depende de Atomic Platform.
 
 ### 12. Suscripciones
 - [x] Definir alta, renovación, cancelación y plazas contratadas.
@@ -250,7 +269,8 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 #### Estado real de la carrera 13
 
 - Facturación sintética documentada en [FACTURACION.md](FACTURACION.md).
-- Factura inicial: `INV-ACME-001`, USD 500, estado pendiente.
+- Factura sintética inicial: `INV-ACME-001`, importe no definido y estado
+  pendiente; es un dato de demo, no una factura real.
 - Estados probados: confirmado, pendiente y fallido.
 - `POST /api/invoices/:id/payments` exige administrador e idempotency key.
 - Reintentos con la misma clave no generan otro evento ni activación.
@@ -274,7 +294,8 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 - Acceso comercial y permisos operativos siguen separados por datos distintos.
 - Verificado por HTTP en el puerto 3111:
   el portal HTML respondió;
-  el JSON mostró plan, 10 plazas, factura pendiente y acceso activo.
+  el JSON mostró plan, 10 plazas, factura pendiente y acceso activo. Son datos
+  de demo antiguos, no condiciones comerciales vigentes.
 
 ### 15. Prueba integral
 - [x] Verificar compra, activación, renovación y cancelación.
@@ -304,15 +325,20 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 #### Estado real de la carrera 16
 
 - Revisión documentada en [LANZAMIENTO.md](LANZAMIENTO.md).
-- Costos locales: sin IA externa ni pagos; costo de IA registrado USD 0.00.
-- Hipótesis comercial: USD 500 por empresa y mes, hasta 10 plazas.
-- Privacidad: datos sintéticos, memoria local y sin servicios externos.
+- Analista determinista local: sin costo externo; no confundir ese USD 0.00 con
+  una medición de FreeLLMAPI.
+- La nueva medición aún no se ejecutó con el proveedor real; ver
+  [EVALUACION.md](EVALUACION.md).
+- Precio retirado; se definirá después de medir costos.
+- Privacidad: persistencia en memoria; ninguna evidencia real sale a servicios
+  externos. La ruta de medición solo acepta casos sintéticos.
 - Procedimiento ante fallos: detener, registrar, verificar y restaurar limpiamente.
 - Ejecutado: `cargo fmt --all -- --check && cargo test --workspace`
-- Resultado: 37 pruebas pasaron; 0 fallaron.
+- Ejecutado tras implementar la ruta de medición: `cargo fmt --all -- --check && cargo test --workspace`
+- Resultado: 41 pruebas pasaron; 0 fallaron. El proveedor se simuló localmente;
+  no se realizó una llamada real.
 - Bloqueos registrados:
-  falta aprobación humana del alcance y precio;
-  falta integración autorizada con Atomic Platform;
+  falta medir y validar los costos de IA y operación;
   falta autenticación de producción y persistencia;
   falta soporte real, privacidad aprobada y facturación real.
 - Decisión: lanzamiento no aprobado; bloqueos pendientes explícitos.
@@ -320,10 +346,23 @@ Cyber Core queda fuera del alcance y no será una dependencia.
 ## Estado final
 
 - Carreras 01–09: implementadas y verificadas localmente.
-- Carreras 10–11: inventario y catálogo documentados; falta acceso real a
-  Atomic Platform y aprobación de publicación.
+- Carreras 10–11: inventario y catálogo locales documentados; revisión de Atomic
+  Platform diferida y precio sin definir hasta medir costos.
 - Carreras 12–15: suscripciones, facturación, portal y prueba integral
   implementados con datos sintéticos.
-- Carrera 16: revisión completada y lanzamiento bloqueado hasta aprobación
-  humana expresa.
+- Carrera 16: revisión documentada; lanzamiento aún bloqueado por costos y
+  requisitos operativos, no por Atomic Platform.
 
+
+
+## Decisiones de producto (bloque de cierre)
+
+- [x] Planes Equipo USD 99/mes, Empresa USD 299/mes y Corporativo USD 799/mes
+  con 30 días de prueba, anual = 10 meses y sin cobro automático por exceso.
+- [x] Rol `aprobador` separado de `administrador`; endpoints `GET /api/users` y
+  `PATCH /api/users/:id/role` con protección del último administrador.
+- [x] Exportación Excel además de CSV; CSV con BOM UTF-8 y neutralización de
+  fórmulas.
+- [x] Ingesta SIEM/EDR normalizada e idempotente por API key en
+  `POST /api/integrations/events` y consulta en `GET /api/integrations/events`.
+- [x] Documento único de decisiones en `docs/DECISIONES-PRODUCTO.md`.

@@ -1,33 +1,108 @@
 /* ------------------------------------------------------------------ */
-/* HTML views                                                         */
+/* HTML views and static assets                                       */
 /* ------------------------------------------------------------------ */
 
-const CSS: &str = r#"
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f7fa; color: #1a1a1a; line-height: 1.5; }
-header { background: #0f172a; color: #fff; padding: 1rem 2rem; }
-header h1 { font-size: 1.25rem; letter-spacing: 0.05em; }
-.container { max-width: 1000px; margin: 0 auto; padding: 1.5rem 1rem; }
-nav { margin-bottom: 1.5rem; }
-nav a { color: #2563eb; text-decoration: none; margin-right: 1.5rem; font-weight: 500; }
-nav a:hover { text-decoration: underline; }
-h2 { font-size: 1.125rem; margin-bottom: 0.75rem; color: #0f172a; }
-.card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
-.badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 4px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; }
-.badge-alta { background: #fee2e2; color: #991b1b; }
-.badge-media { background: #fef3c7; color: #92400e; }
-.badge-abierto { background: #dbeafe; color: #1e40af; }
-.badge-en_revision { background: #fce7f3; color: #9d174d; }
-.badge-cerrado { background: #d1fae5; color: #065f46; }
-table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
-th, td { text-align: left; padding: 0.75rem; border-bottom: 1px solid #e2e8f0; }
-th { font-size: 0.875rem; font-weight: 600; color: #64748b; }
-tr:hover { background: #f8fafc; }
-.empty { color: #64748b; font-style: italic; }
-.small { font-size: 0.875rem; color: #64748b; }
-.api-link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.875rem; color: #2563eb; }
-.api-link:hover { text-decoration: underline; }
-"#;
+pub fn commercial_page() -> &'static str {
+    include_str!("commercial.html")
+}
+
+const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Iniciar sesión — Sentinel Ledger</title>
+<link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<header>
+  <div class="topbar">
+    <h1>Sentinel Ledger</h1>
+    <nav><a href="/comercial">Producto y propuesta</a></nav>
+  </div>
+</header>
+<div class="auth-wrap">
+  <h2>Acceso al panel</h2>
+  <p class="small">Inicia sesión con tu cuenta de Sentinel Ledger. La sesión usa cookies HttpOnly con protección CSRF y renovación automática.</p>
+
+  <form id="login-form" class="card login-card">
+    <h2>Iniciar sesión</h2>
+    <label>Email
+      <input type="email" id="login-email" name="email" autocomplete="email" required />
+    </label>
+    <label>Contraseña
+      <input type="password" id="login-password" name="password" autocomplete="current-password" required />
+    </label>
+    <label>Código 2FA (si está activado)
+      <input type="text" id="login-totp" name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456 o código de recuperación" />
+    </label>
+    <button type="submit" id="login-submit">Entrar</button>
+    <p id="login-error" class="error" role="alert"></p>
+    <p class="small" id="sso-login" hidden><a href="/api/auth/sso/start">Continuar con SSO (OIDC)</a></p>
+  </form>
+
+  <details class="card login-card">
+    <summary>¿Olvidaste tu contraseña?</summary>
+    <form id="forgot-form" class="form-spaced">
+      <label>Email de tu cuenta
+        <input type="email" id="forgot-email" name="email" autocomplete="email" required />
+      </label>
+      <button type="submit" id="forgot-submit">Enviar recuperación</button>
+      <p id="forgot-message" class="small" role="status"></p>
+      <p id="forgot-error" class="error" role="alert"></p>
+    </form>
+  </details>
+
+  <details class="card login-card" id="reset-details" hidden>
+    <summary>Restablecer contraseña</summary>
+    <form id="reset-form" class="form-spaced">
+      <label>Nueva contraseña (mínimo 8 caracteres)
+        <input type="password" id="reset-password" name="password" autocomplete="new-password" minlength="8" required />
+      </label>
+      <button type="submit" id="reset-submit">Guardar nueva contraseña</button>
+      <p id="reset-error" class="error" role="alert"></p>
+      <p id="reset-message" class="success" role="status"></p>
+    </form>
+  </details>
+
+  <details class="card login-card" id="invite-details" hidden>
+    <summary>Aceptar invitación</summary>
+    <form id="accept-invite-form" class="form-spaced">
+      <label>Tu nombre
+        <input type="text" id="invite-name" name="name" autocomplete="name" />
+      </label>
+      <label>Contraseña (mínimo 8 caracteres)
+        <input type="password" id="invite-password" name="password" autocomplete="new-password" minlength="8" required />
+      </label>
+      <button type="submit" id="invite-submit">Crear mi cuenta</button>
+      <p id="invite-error" class="error" role="alert"></p>
+    </form>
+  </details>
+
+  <details class="card login-card">
+    <summary>¿No tienes cuenta? Crear cuenta de empresa</summary>
+    <form id="register-form" class="form-spaced">
+      <label>Nombre
+        <input type="text" id="register-name" name="name" autocomplete="name" />
+      </label>
+      <label>Email
+        <input type="email" id="register-email" name="email" autocomplete="email" required />
+      </label>
+      <label>Empresa
+        <input type="text" id="register-company" name="company_name" autocomplete="organization" placeholder="Nombre de tu empresa" />
+      </label>
+      <label>Contraseña (mínimo 8 caracteres)
+        <input type="password" id="register-password" name="password" autocomplete="new-password" minlength="8" required />
+      </label>
+      <button type="submit" id="register-submit">Crear cuenta</button>
+      <p id="register-error" class="error" role="alert"></p>
+    </form>
+  </details>
+</div>
+<script src="/static/auth.js"></script>
+<script src="/static/login.js"></script>
+</body>
+</html>"#;
 
 const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 <html lang="es">
@@ -35,52 +110,54 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Sentinel Ledger — Incidentes</title>
-<style>{CSS}</style>
+<link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<header><h1>Sentinel Ledger</h1></header>
+<header>
+  <div class="topbar">
+    <h1>Sentinel Ledger</h1>
+    <nav>
+      <a href="/">Incidentes</a>
+      <a href="/portal">Portal</a>
+      <a href="/comercial">Producto</a>
+      <span id="current-user" class="user-chip"></span>
+      <button id="logout-button" type="button">Salir</button>
+    </nav>
+  </div>
+</header>
 <div class="container">
-<nav>
-<a href="/">Incidentes</a>
-<a href="/api/evidences">Evidencias (JSON)</a>
-<a href="/api/reviews">Revisiones (JSON)</a>
-</nav>
 <h2>Incidentes</h2>
-<p class="small">Datos sintéticos de demo. Seleccione un incidente para ver su detalle, evidencias y revisiones pendientes.</p>
-<div id="incidents-list" class="card">Cargando incidentes...</div>
-<h2>API REST</h2>
-<p class="small">Endpoints disponibles para integración:</p>
-<ul>
-<li><a class="api-link" href="/api/incidents">GET /api/incidents</a> — listado de incidentes</li>
-<li><a class="api-link" href="/api/incidents/INC-001">GET /api/incidents/INC-001</a> — detalle con evidencias y revisiones</li>
-<li><a class="api-link" href="/api/evidences">GET /api/evidences</a> — listado de evidencias</li>
-<li><a class="api-link" href="/api/reviews">GET /api/reviews</a> — revisiones</li>
-<li><a class="api-link" href="/api/reviews/pending">GET /api/reviews/pending</a> — revisiones pendientes</li>
-<li><a class="api-link" href="/api/evaluation">GET /api/evaluation</a> — evaluación sintética reproducible</li>
-</ul>
+<form id="incident-search-form" class="actions">
+  <input type="search" id="search-q" placeholder="Buscar título o resumen" />
+  <select id="search-status">
+    <option value="">Todos los estados</option>
+    <option value="abierto">abierto</option>
+    <option value="en_revision">en_revision</option>
+    <option value="cerrado">cerrado</option>
+  </select>
+  <select id="search-severity">
+    <option value="">Toda severidad</option>
+    <option value="alta">alta</option>
+    <option value="media">media</option>
+    <option value="baja">baja</option>
+  </select>
+  <input type="text" id="search-tag" placeholder="Etiqueta" />
+  <button type="submit" id="search-submit">Buscar</button>
+  <button type="button" id="search-clear" class="secondary">Limpiar</button>
+</form>
+<div class="actions">
+  <button id="export-csv" type="button" class="secondary">Exportar decisiones (CSV)</button>
+  <button id="export-xlsx" type="button" class="secondary">Exportar decisiones (Excel)</button>
+  <span id="export-message" class="small"></span>
 </div>
-<script>
-const data = {INCIDENTS_JSON};
-const container = document.getElementById('incidents-list');
-const tenantParams = window.location.search || '?company=ACME-001&user=USR-ACME-ANALYST';
-if (!data || data.length === 0) {
-  container.innerHTML = '<p class="empty">No hay incidentes.</p>';
-} else {
-  let html = '<table><thead><tr><th>ID</th><th>Título</th><th>Severidad</th><th>Estado</th><th>Empresa</th><th>Fecha</th></tr></thead><tbody>';
-  for (const inc of data) {
-    html += `<tr>
-      <td><a href="/incident/${inc.id}${tenantParams}">${inc.id}</a></td>
-      <td>${inc.title}</td>
-      <td><span class="badge badge-${inc.severity}">${inc.severity}</span></td>
-      <td><span class="badge badge-${inc.status.replace('_','-')}">${inc.status}</span></td>
-      <td>${inc.company_id}</td>
-      <td>${inc.created_at}</td>
-    </tr>`;
-  }
-  html += '</tbody></table>';
-  container.innerHTML = html;
-}
-</script>
+<div id="incidents-list" class="card mt-1">Cargando incidentes...</div>
+<div class="card">
+  <h2>API REST</h2>
+  <p class="small">La API requiere sesión por cookie o <code>Authorization: Bearer &lt;token&gt;</code>. El panel obtiene los datos con tu sesión iniciada.</p>
+</div>
+</div>
+<script src="/static/auth.js"></script>
+<script src="/static/incidents.js"></script>
 </body>
 </html>"#;
 
@@ -90,144 +167,29 @@ const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Sentinel Ledger — Detalle del incidente</title>
-<style>{CSS}</style>
+<link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<header><h1>Sentinel Ledger</h1></header>
+<header>
+  <div class="topbar">
+    <h1>Sentinel Ledger</h1>
+    <nav>
+      <a href="/">← Incidentes</a>
+      <a href="/portal">Portal</a>
+      <a href="/comercial">Producto</a>
+      <span id="current-user" class="user-chip"></span>
+      <button id="logout-button" type="button">Salir</button>
+    </nav>
+  </div>
+</header>
 <div class="container">
-<nav>
-<a href="/">← Volver a incidentes</a>
-</nav>
 <h2 id="detail-title">Cargando detalle...</h2>
 <div id="detail-body" class="card">Cargando...</div>
 </div>
-<script>
-const data = {DETAIL_JSON};
-document.getElementById('detail-title').textContent = data.incident.title;
-const sevBadge = 'badge-' + data.incident.severity;
-const stBadge = 'badge-' + data.incident.status.replace('_','-');
-document.getElementById('detail-body').innerHTML = `
-<div class="card">
-  <p><strong>ID:</strong> ${data.incident.id}</p>
-  <p><strong>Severidad:</strong> <span class="badge ${sevBadge}">${data.incident.severity}</span></p>
-  <p><strong>Estado:</strong> <span class="badge ${stBadge}">${data.incident.status}</span></p>
-  <p><strong>Empresa:</strong> ${data.incident.company_id}</p>
-  <p><strong>Creado:</strong> ${data.incident.created_at}</p>
-  <p><strong>Resumen:</strong> ${data.incident.summary}</p>
-</div>
-<h2>Evidencias</h2>
-<div class="card">
-${data.evidences.length ? '<table><thead><tr><th>ID</th><th>Tipo</th><th>Descripción</th><th>Contenido</th></tr></thead><tbody>' + data.evidences.map(ev => `<tr><td>${ev.id}</td><td>${ev.kind}</td><td>${ev.description}</td><td>${ev.content}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Sin evidencias.</p>'}
-</div>
-<h2>Revisiones</h2>
-<div class="card">
-${data.reviews.length ? '<table><thead><tr><th>ID</th><th>Revisor</th><th>Estado</th><th>Notas</th><th>Fecha</th></tr></thead><tbody>' + data.reviews.map(rv => `<tr><td>${rv.id}</td><td>${rv.reviewer}</td><td><span class="badge badge-${rv.status.replace('_','-')}">${rv.status}</span></td><td>${rv.notes}</td><td>${rv.created_at}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Sin revisiones.</p>'}
-</div>
-<h2>Análisis del analista IA local</h2>
-<div class="card">
-  <p><strong>Estado:</strong> ${data.analysis.status}</p>
-  <p>${data.analysis.summary}</p>
-  <h3>Hechos</h3>
-  ${data.analysis.facts.length ? data.analysis.facts.map(claim => `<p>${claim.statement}<br/><span class="small">Evidencia: ${claim.evidence_ids.join(', ') || 'ninguna'}</span></p>`).join('') : '<p class="empty">Sin hechos concluidos.</p>'}
-  <h3>Hipótesis</h3>
-  ${data.analysis.hypotheses.length ? data.analysis.hypotheses.map(claim => `<p>${claim.statement}<br/><span class="small">Evidencia: ${claim.evidence_ids.join(', ') || 'ninguna'}</span></p>`).join('') : '<p class="empty">Sin hipótesis disponibles.</p>'}
-  <h3>Datos faltantes</h3>
-  ${data.analysis.missing_data.length ? data.analysis.missing_data.map(claim => `<p>${claim.statement}</p>`).join('') : '<p class="empty">No se registraron datos faltantes.</p>'}
-</div>
-<h2>Historial de decisiones</h2>
-<div class="card" id="decisions-list">
-${data.decisions.length ? '<table><thead><tr><th>ID</th><th>Acción</th><th>Motivo</th><th>Autor</th><th>Fecha (epoch)</th><th>Evidencias</th></tr></thead><tbody>' + data.decisions.map(decision => `<tr><td>${decision.id}</td><td>${decision.action}</td><td>${decision.reason}</td><td>${decision.author_name}</td><td>${decision.created_at}</td><td>${decision.evidence_ids.join(', ') || 'ninguna'}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Sin decisiones registradas.</p>'}
-</div>
-<h2>Propuestas de aprobación</h2>
-<div class="card">
-${data.proposals.length ? data.proposals.map(proposal => `<div class="card"><p><strong>${proposal.title}</strong></p><p><strong>Alcance:</strong> ${proposal.scope}</p><p><strong>Impacto esperado:</strong> ${proposal.expected_impact}</p><p><strong>Estado:</strong> ${proposal.status}</p><p><strong>Ejecución sobre equipos reales:</strong> ${proposal.execution_disabled ? 'Deshabilitada' : 'Habilitada'}</p><label>Motivo<br/><textarea id="approval-reason-${proposal.id}" rows="2" style="width:100%"></textarea></label><br/><button type="button" onclick="decideProposal('${proposal.id}','aprobar')">Aprobar</button> <button type="button" onclick="decideProposal('${proposal.id}','rechazar')">Rechazar</button></div>`).join('') : '<p class="empty">Sin propuestas.</p>'}
-</div>
-<h2>Decisiones de aprobación</h2>
-<div class="card">
-${data.approval_decisions.length ? '<table><thead><tr><th>ID</th><th>Propuesta</th><th>Acción</th><th>Motivo</th><th>Autor</th><th>Fecha</th></tr></thead><tbody>' + data.approval_decisions.map(decision => `<tr><td>${decision.id}</td><td>${decision.proposal_id}</td><td>${decision.action}</td><td>${decision.reason}</td><td>${decision.author_name}</td><td>${decision.created_at}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Sin decisiones de aprobación.</p>'}
-</div>
-<h2>Registrar decisión sintética</h2>
-<div class="card">
-  <label>Acción
-    <select id="decision-action"><option value="confirmar">Confirmar</option><option value="descartar">Descartar</option></select>
-  </label>
-  <label>Motivo<br/><textarea id="decision-reason" rows="3" style="width:100%"></textarea></label>
-  <label>Evidencias
-    <select id="decision-evidence" multiple style="width:100%">
-      ${data.evidences.map(ev => `<option value="${ev.id}">${ev.id} — ${ev.description}</option>`).join('')}
-    </select>
-  </label>
-  <button id="decision-submit" type="button">Registrar decisión</button>
-  <button id="decision-export" type="button">Exportar CSV</button>
-  <p id="decision-result" class="small"></p>
-</div>
-`;
-const tenantParams = new URLSearchParams(window.location.search);
-const tenantHeaders = {
-  'Content-Type': 'application/json',
-  'X-Sentinel-Company': tenantParams.get('company') || 'ACME-001',
-  'X-Sentinel-User': tenantParams.get('user') || 'USR-ACME-ANALYST'
-};
-window.decideProposal = async (proposalId, action) => {
-  const reason = document.getElementById('approval-reason-' + proposalId).value;
-  const response = await fetch('/api/proposals/' + proposalId + '/decisions', {
-    method: 'POST',
-    headers: tenantHeaders,
-    body: JSON.stringify({ action, reason })
-  });
-  document.getElementById('decision-result').textContent = response.ok
-    ? 'Decisión de aprobación registrada localmente.'
-    : 'No se pudo decidir: ' + await response.text();
-  if (response.ok) window.location.reload();
-};
-document.getElementById('decision-submit').addEventListener('click', async () => {
-  const evidenceIds = Array.from(document.getElementById('decision-evidence').selectedOptions).map(option => option.value);
-  const response = await fetch(`/api/incidents/${data.incident.id}/decisions`, {
-    method: 'POST',
-    headers: tenantHeaders,
-    body: JSON.stringify({
-      action: document.getElementById('decision-action').value,
-      reason: document.getElementById('decision-reason').value,
-      evidence_ids: evidenceIds
-    })
-  });
-  document.getElementById('decision-result').textContent = response.ok
-    ? 'Decisión registrada localmente.'
-    : 'No se pudo registrar: ' + await response.text();
-  if (response.ok) window.location.reload();
-});
-document.getElementById('decision-export').addEventListener('click', async () => {
-  const response = await fetch('/api/decisions/export.csv', { headers: tenantHeaders });
-  if (!response.ok) {
-    document.getElementById('decision-result').textContent = 'No se pudo exportar.';
-    return;
-  }
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'sentinel-ledger-decisions.csv';
-  link.click();
-  URL.revokeObjectURL(url);
-});
-</script>
+<script src="/static/auth.js"></script>
+<script src="/static/incident_detail.js"></script>
 </body>
 </html>"#;
-
-fn render_page(template: &str, css: &str, data_json: &str) -> String {
-    template
-        .replace("{CSS}", css)
-        .replace("{INCIDENTS_JSON}", data_json)
-        .replace("{DETAIL_JSON}", data_json)
-}
-
-pub fn incidents_page(incidents_json: &str) -> String {
-    render_page(INCIDENTS_PAGE, CSS, incidents_json)
-}
-
-pub fn incident_detail_page(detail_json: &str) -> String {
-    render_page(INCIDENT_DETAIL_PAGE, CSS, detail_json)
-}
 
 const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <html lang="es">
@@ -235,50 +197,238 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Portal del cliente — Sentinel Ledger</title>
-<style>{CSS}</style>
+<link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<header><h1>Portal del cliente</h1></header>
+<header>
+  <div class="topbar">
+    <h1>Sentinel Ledger</h1>
+    <nav>
+      <a href="/">Incidentes</a>
+      <a href="/portal">Portal</a>
+      <a href="/comercial">Producto</a>
+      <span id="current-user" class="user-chip"></span>
+      <button id="logout-button" type="button">Salir</button>
+    </nav>
+  </div>
+</header>
 <div class="container">
-<nav><a href="{SENTINEL_URL}">Entrar a Sentinel Ledger</a></nav>
+<h2>Portal del cliente</h2>
 <h2>Empresa</h2>
-<div class="card" id="company"></div>
+<div class="card" id="company">Cargando...</div>
 <h2>Usuario</h2>
-<div class="card" id="user"></div>
-<h2>Plan y plazas</h2>
-<div class="card" id="subscriptions"></div>
-<h2>Facturas</h2>
-<div class="card" id="invoices"></div>
-<h2>Estado de acceso</h2>
-<div class="card" id="access"></div>
+<div class="card" id="user">Cargando...</div>
+<div id="security-section" hidden>
+<h2>Seguridad de la cuenta</h2>
+<div class="card">
+  <p>Estado 2FA: <strong id="twofa-status">desactivado</strong></p>
+  <div class="actions">
+    <button type="button" id="twofa-setup">Configurar 2FA</button>
+  </div>
+  <div id="twofa-setup-box" hidden>
+    <p class="small">Agrega este secreto en tu app TOTP (<code id="twofa-secret"></code>) o abre el enlace <a id="twofa-uri" target="_blank" rel="noopener">otpauth</a>.</p>
+    <label>Código de 6 dígitos
+      <input type="text" id="twofa-code" inputmode="numeric" />
+    </label>
+    <div class="actions">
+      <button type="button" id="twofa-enable">Activar 2FA</button>
+      <button type="button" id="twofa-disable" class="secondary">Desactivar 2FA</button>
+    </div>
+  </div>
+  <p id="twofa-message" class="small" role="status"></p>
 </div>
-<script>
-const data = {PORTAL_JSON};
-document.getElementById('company').innerHTML = `<p><strong>${data.company.name}</strong> (${data.company.id})</p>`;
-document.getElementById('user').innerHTML = `<p>${data.user.name} — rol operativo: ${data.user.role}</p>`;
-document.getElementById('subscriptions').innerHTML = data.subscriptions.length
-  ? data.subscriptions.map(subscription => `<p><strong>${subscription.plan}</strong> — ${subscription.status}, ${subscription.seats} plazas, vence ${subscription.expires_at}</p>`).join('')
-  : '<p class="empty">Sin suscripción.</p>';
-document.getElementById('invoices').innerHTML = data.invoices.length
-  ? data.invoices.map(invoice => `<p>${invoice.id} — USD ${invoice.amount_usd} — ${invoice.status}</p>`).join('')
-  : '<p class="empty">Sin facturas.</p>';
-document.getElementById('access').innerHTML = data.access_enabled
-  ? '<p>El estado comercial permite entrar. Los permisos operativos siguen definidos por el rol.</p>'
-  : '<p>El estado comercial no permite entrar. No se modificaron permisos operativos.</p>';
-</script>
+</div>
+<h2>Plan y plazas</h2>
+<div class="card" id="subscriptions">Cargando...</div>
+<h2>Facturas</h2>
+<div class="card" id="invoices">Cargando...</div>
+<h2>Estado de acceso</h2>
+<div class="card" id="access">Cargando...</div>
+<div id="billing-section" hidden>
+<h2>Plan y facturación</h2>
+<div class="card" id="plans-list">
+  <p class="small">Elige un plan y ciclo para abrir Stripe Checkout. Sin configuración de Stripe el cobro no se realiza.</p>
+  <div class="actions">
+    <button type="button" data-checkout-plan="equipo" data-checkout-cycle="monthly">Equipo mensual — USD 99</button>
+    <button type="button" data-checkout-plan="equipo" data-checkout-cycle="annual">Equipo anual — USD 990</button>
+    <button type="button" data-checkout-plan="empresa" data-checkout-cycle="monthly">Empresa mensual — USD 299</button>
+    <button type="button" data-checkout-plan="empresa" data-checkout-cycle="annual">Empresa anual — USD 2.988</button>
+    <button type="button" data-checkout-plan="corporativo" data-checkout-cycle="monthly">Corporativo mensual — USD 799</button>
+    <button type="button" data-checkout-plan="corporativo" data-checkout-cycle="annual">Corporativo anual — USD 7.990</button>
+  </div>
+  <div class="actions">
+    <button type="button" id="billing-portal" class="secondary">Portal de cliente Stripe</button>
+  </div>
+  <p id="billing-message" class="small" role="status"></p>
+</div>
+</div>
+<div id="users-section" hidden>
+<h2>Usuarios y roles</h2>
+<div class="card" id="users-list">Cargando...</div>
+<h2>Invitaciones</h2>
+<div class="card">
+  <form id="invite-user-form" class="form-spaced">
+    <label>Email
+      <input type="email" id="invite-user-email" required />
+    </label>
+    <label>Rol
+      <select id="invite-user-role">
+        <option value="lector">lector</option>
+        <option value="analista" selected>analista</option>
+        <option value="aprobador">aprobador</option>
+        <option value="administrador">administrador</option>
+      </select>
+    </label>
+    <button type="submit" id="invite-user-submit">Crear invitación</button>
+  </form>
+  <p id="invite-user-message" class="small" role="status"></p>
+  <div id="invitations-list">Cargando...</div>
+  <h2>Roles personalizados</h2>
+  <form id="custom-role-form" class="form-spaced">
+    <label>Nombre
+      <input type="text" id="custom-role-name" required maxlength="60" />
+    </label>
+    <label>Rol base
+      <select id="custom-role-base">
+        <option value="lector">lector</option>
+        <option value="analista">analista</option>
+        <option value="aprobador">aprobador</option>
+        <option value="administrador">administrador</option>
+      </select>
+    </label>
+    <fieldset>
+      <legend>Permisos</legend>
+      <label><input type="checkbox" name="role-perm" value="incidents.write" /> incidents.write</label>
+      <label><input type="checkbox" name="role-perm" value="proposals.approve" /> proposals.approve</label>
+      <label><input type="checkbox" name="role-perm" value="company.manage" /> company.manage</label>
+      <label><input type="checkbox" name="role-perm" value="data.export" checked /> data.export</label>
+      <label><input type="checkbox" name="role-perm" value="audit.read" /> audit.read</label>
+    </fieldset>
+    <button type="submit" id="custom-role-submit">Crear rol</button>
+  </form>
+  <p id="custom-role-message" class="small" role="status"></p>
+  <div id="custom-roles-list">Cargando...</div>
+</div>
+</div>
+<div id="webhooks-section" hidden>
+<h2>Webhooks salientes</h2>
+<div class="card">
+  <p class="small">Recibe eventos firmados con HMAC-SHA256 en <code>X-Sentinel-Signature</code>.</p>
+  <form id="webhook-form" class="form-spaced">
+    <label>URL (https en producción)
+      <input type="url" id="webhook-url" placeholder="https://tu-servicio/hook" required />
+    </label>
+    <label>Eventos separados por coma (vacío = todos)
+      <input type="text" id="webhook-events" placeholder="decision.created, incident.created" />
+    </label>
+    <button type="submit" id="webhook-submit">Crear webhook</button>
+  </form>
+  <p id="webhook-message" class="small" role="status"></p>
+  <div id="webhooks-list">Cargando...</div>
+</div>
+</div>
+<div id="audit-section" hidden>
+<h2>Auditoría</h2>
+<div class="card" id="audit-list">Cargando...</div>
+</div>
+<div id="ai-section" hidden>
+<h2>Consumo de IA</h2>
+<div class="card" id="ai-usage">Cargando...</div>
+</div>
+<div id="gdpr-section" hidden>
+<h2>Datos y privacidad</h2>
+<div class="card">
+  <div class="actions">
+    <button type="button" id="export-company" class="secondary">Exportar todos los datos (JSON)</button>
+  </div>
+  <form id="delete-company-form" class="form-spaced">
+    <label>Contraseña del administrador
+      <input type="password" id="delete-company-password" required />
+    </label>
+    <label>Escribe ELIMINAR para confirmar el borrado total
+      <input type="text" id="delete-company-confirm" required />
+    </label>
+    <button type="submit" class="danger">Eliminar empresa y todos sus datos</button>
+  </form>
+  <p id="gdpr-message" class="small" role="status"></p>
+</div>
+</div>
+<div id="exports-section" hidden>
+<h2>Exportaciones programadas</h2>
+<div class="card">
+  <p class="small">Disponible en plan Empresa o Corporativo. Se genera un archivo CSV o Excel descargable en cada ejecución.</p>
+  <form id="export-schedule-form" class="form-spaced">
+    <label>Formato
+      <select id="export-format">
+        <option value="csv">CSV</option>
+        <option value="xlsx">Excel</option>
+      </select>
+    </label>
+    <label>Frecuencia
+      <select id="export-frequency">
+        <option value="daily">Diaria</option>
+        <option value="weekly">Semanal</option>
+        <option value="monthly">Mensual</option>
+      </select>
+    </label>
+    <button type="submit" id="export-schedule-submit">Programar exportación</button>
+  </form>
+  <p id="export-message" class="small" role="status"></p>
+  <div id="export-schedules-list">Cargando...</div>
+</div>
+</div>
+</div>
+<script src="/static/auth.js"></script>
+<script src="/static/portal.js"></script>
 </body>
 </html>"#;
 
-pub fn customer_portal_page(portal_json: &str) -> String {
-    let sentinel_url = portal_json
-        .find("\"sentinel_url\":\"")
-        .and_then(|start| {
-            let value = &portal_json[start + 16..];
-            value.find('"').map(|end| value[..end].to_string())
-        })
-        .unwrap_or_else(|| "/".to_string());
+pub fn login_page() -> &'static str {
+    LOGIN_PAGE
+}
+
+pub fn incidents_page() -> &'static str {
+    INCIDENTS_PAGE
+}
+
+pub fn incident_detail_page() -> &'static str {
+    INCIDENT_DETAIL_PAGE
+}
+
+pub fn customer_portal_page() -> &'static str {
     CUSTOMER_PORTAL_PAGE
-        .replace("{CSS}", CSS)
-        .replace("{PORTAL_JSON}", portal_json)
-        .replace("{SENTINEL_URL}", &sentinel_url)
+}
+
+pub fn static_asset(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "styles.css" => Some((
+            "text/css; charset=utf-8",
+            include_str!("../static/styles.css"),
+        )),
+        "commercial.css" => Some((
+            "text/css; charset=utf-8",
+            include_str!("../static/commercial.css"),
+        )),
+        "auth.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("auth.js"),
+        )),
+        "login.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/login.js"),
+        )),
+        "incidents.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/incidents.js"),
+        )),
+        "incident_detail.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/incident_detail.js"),
+        )),
+        "portal.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/portal.js"),
+        )),
+        _ => None,
+    }
 }

@@ -1,0 +1,31 @@
+groups:
+  - name: sentinel-ledger
+    rules:
+      - alert: SentinelDatabaseDown
+        expr: sentinel_db_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL no disponible para Sentinel Ledger"
+      - alert: SentinelHigh5xxRate
+        expr: sum(rate(sentinel_http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(sentinel_http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Más del 5% de respuestas HTTP son 5xx"
+      - alert: SentinelAuthFailuresSpike
+        expr: sum(rate(sentinel_auth_events_total{result="unauthorized"}[5m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pico de intentos de autenticación fallidos"
+      - alert: SentinelServerErrors
+        expr: sum(rate(sentinel_http_requests_total{status=~"5.."}[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Errores 5xx sostenidos"
