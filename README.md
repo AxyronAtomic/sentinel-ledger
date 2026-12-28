@@ -299,3 +299,11 @@ Variables nuevas documentadas en `.env.example` y `docker-compose.yml`.
 - **Reportes y analítica**: `/api/reports/executive`, `/api/reports/schedules`, `/api/analytics/overview`, `/api/audit-logs/export.csv`.
 - **PWA y UX**: manifest, service worker offline, modo oscuro, i18n ES/EN y onboarding.
 - **Cumplimiento**: ver [docs/DPA.md](docs/DPA.md) y [docs/CUMPLIMIENTO.md](docs/CUMPLIMIENTO.md).
+
+
+## IA BYO vs gestionada y seguridad autónoma
+
+- **Modos de IA**: `local` (gratis), `byo` (tu propio modelo/API key cifrada, incluido en Empresa/Corporativo) y `platform` (addon USD 49/mes). Configuración: `/api/ai/settings`, precios: `/api/ai/pricing`, addon: `/api/billing/ai-addon`.
+- **Detección y veredicto**: el motor analiza señales de seguridad, crea incidentes con veredicto (`ataque_confirmado`, `sospechoso`, `falso_positivo`, `indeterminado`), confianza y evidencia; clasifica incidentes automáticamente y permite reevaluarlos en `/api/incidents/:id/classify`.
+- **Contención**: políticas `/api/security/policy` (`enforce`/`monitor`), bloqueo de IPs en la API, cuarentena, acciones `/api/incidents/:id/containment`, eventos salientes `security.verdict` y `security.containment`.
+- Documento completo: [docs/IA-Y-CONTENCION.md](docs/IA-Y-CONTENCION.md).

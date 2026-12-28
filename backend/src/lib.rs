@@ -79,6 +79,14 @@ pub fn app(state: AppState) -> Router {
             get(incidents::get_report_pdf),
         )
         .route(
+            "/api/incidents/:id/classify",
+            post(security_api::classify_now),
+        )
+        .route(
+            "/api/incidents/:id/containment",
+            get(security_api::list_containment),
+        )
+        .route(
             "/api/incidents/:id/attachments",
             post(attachments::upload_attachment)
                 .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),
@@ -199,6 +207,17 @@ pub fn app(state: AppState) -> Router {
             patch(custom_roles::update_custom_role).delete(custom_roles::delete_custom_role),
         )
         .route("/api/audit-logs", get(audit::list_audit_logs))
+        .route("/api/security/events", get(security_api::list_events))
+        .route("/api/security/blocked", get(security_api::list_blocked))
+        .route(
+            "/api/security/blocked/:id",
+            axum::routing::delete(security_api::unblock_entity),
+        )
+        .route(
+            "/api/security/policy",
+            get(security_api::get_policy).put(security_api::update_policy),
+        )
+        .route("/api/security/detect", post(security_api::detect_now))
         .route("/api/audit-logs/export.csv", get(audit::export_audit_csv))
         .route("/api/reports/executive", get(reports::executive_report))
         .route(
@@ -236,6 +255,12 @@ pub fn app(state: AppState) -> Router {
         .route("/api/invoices/:id/pdf", get(billing::invoice_pdf))
         .route("/api/portal", get(portal::customer_portal))
         .route("/api/ai/usage", get(ai::usage_summary))
+        .route("/api/ai/pricing", get(ai_settings::pricing))
+        .route(
+            "/api/ai/settings",
+            get(ai_settings::get_settings).put(ai_settings::update_settings),
+        )
+        .route("/api/billing/ai-addon", post(ai_settings::toggle_ai_addon))
         .route(
             "/api/keys",
             get(api_keys::list_api_keys).post(api_keys::create_api_key),
@@ -368,6 +393,10 @@ pub fn app(state: AppState) -> Router {
             security::headers::security_headers,
         ))
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::firewall::enforce_security,
+        ))
         .with_state(state)
 }
 

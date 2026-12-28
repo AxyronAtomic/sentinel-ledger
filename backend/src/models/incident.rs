@@ -18,6 +18,12 @@ pub struct Incident {
     pub tags: Vec<String>,
     pub closed_at: Option<DateTime<Utc>>,
     pub sla_due_at: Option<DateTime<Utc>>,
+    pub verdict: String,
+    pub verdict_confidence: Option<f64>,
+    pub verdict_reason: Option<String>,
+    pub verdict_decided_by: Option<String>,
+    pub verdict_at: Option<DateTime<Utc>>,
+    pub quarantined: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

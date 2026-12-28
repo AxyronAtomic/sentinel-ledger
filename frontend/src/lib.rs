@@ -358,8 +358,64 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <div class="card" id="audit-list">Cargando...</div>
 </div>
 <div id="ai-section" hidden>
-<h2>Consumo de IA</h2>
+<h2>IA y modelo</h2>
 <div class="card" id="ai-usage">Cargando...</div>
+<div class="card">
+  <p class="small" id="ai-pricing"></p>
+  <form id="ai-settings-form" class="form-spaced">
+    <label>Modo de IA
+      <select id="ai-mode">
+        <option value="local">Local determinista (incluido)</option>
+        <option value="byo">Modelo propio BYO (incluido en Empresa/Corporativo)</option>
+        <option value="platform">Modelo gestionado plataforma (+USD 49/mes)</option>
+      </select>
+    </label>
+    <label>Base URL compatible OpenAI
+      <input type="text" id="ai-base-url" placeholder="https://api.tu-proveedor/v1" />
+    </label>
+    <label>Modelo
+      <input type="text" id="ai-model" />
+    </label>
+    <label>Modelo de embeddings (opcional)
+      <input type="text" id="ai-embedding-model" />
+    </label>
+    <label>API key (BYO; se guarda cifrada y no se vuelve a mostrar)
+      <input type="password" id="ai-api-key" autocomplete="off" />
+    </label>
+    <label>Presupuesto mensual de tokens
+      <input type="number" id="ai-budget" min="1" value="100000" />
+    </label>
+    <div class="actions">
+      <button type="submit" id="ai-settings-submit">Guardar configuración IA</button>
+      <button type="button" id="ai-addon-toggle" class="secondary">Activar/desactivar addon IA gestionada</button>
+    </div>
+  </form>
+  <p id="ai-settings-message" class="small" role="status"></p>
+</div>
+</div>
+<div id="security-admin-section" hidden>
+<h2>Seguridad autónoma</h2>
+<div class="card">
+  <form id="security-policy-form" class="form-spaced">
+    <label>Modo de contención
+      <select id="security-mode">
+        <option value="enforce">enforce (detectar, bloquear y aislar)</option>
+        <option value="monitor">monitor (solo detectar y registrar)</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="security-auto-block" checked /> Bloquear IPs automáticamente</label>
+    <label><input type="checkbox" id="security-auto-disable" /> Desactivar usuarios automáticamente</label>
+    <div class="actions">
+      <button type="submit" id="security-policy-submit">Guardar política</button>
+      <button type="button" id="security-detect-now" class="secondary">Ejecutar detección ahora</button>
+    </div>
+  </form>
+  <p id="security-message" class="small" role="status"></p>
+  <h3>Entidades bloqueadas</h3>
+  <div id="security-blocked-list">Cargando...</div>
+  <h3>Eventos de seguridad recientes</h3>
+  <div id="security-events-list">Cargando...</div>
+</div>
 </div>
 <div id="gdpr-section" hidden>
 <h2>Datos y privacidad</h2>

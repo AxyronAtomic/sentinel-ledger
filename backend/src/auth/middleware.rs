@@ -12,7 +12,7 @@ use crate::{
 };
 use axum::{
     extract::{Request, State},
-    http::{header, HeaderValue, Method},
+    http::{header, HeaderMap, HeaderValue, Method},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -76,6 +76,15 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
                     cookie_auth: false,
                 });
             }
+            crate::security::detection::record_event(
+                &state.pool,
+                None,
+                &crate::security::firewall::client_ip(req.headers()),
+                "invalid_api_key",
+                req.uri().path(),
+                serde_json::json!({}),
+            )
+            .await;
             return Err(AppError::unauthorized("API key inválida"));
         }
         let claims = decode_access_token(&state.config, &token);
@@ -136,7 +145,7 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
         match decode_access_token(&state.config, &cookie_token) {
             Ok(claims) => {
                 if !is_safe_method(req.method()) && !csrf_header_matches(req.headers()) {
-                    deny_csrf(state);
+                    deny_csrf(state, req.headers(), req.uri().path()).await;
                     return Err(AppError::forbidden("token CSRF inválido o ausente"));
                 }
                 let tenant = tenant_from_claims(state, &claims).await?;
@@ -149,7 +158,7 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
             Err(err) => {
                 if let Some(refresh) = get_cookie(req.headers(), REFRESH_COOKIE) {
                     if !is_safe_method(req.method()) && !csrf_header_matches(req.headers()) {
-                        deny_csrf(state);
+                        deny_csrf(state, req.headers(), req.uri().path()).await;
                         return Err(AppError::forbidden("token CSRF inválido o ausente"));
                     }
                     let (user, pair) =
@@ -177,7 +186,7 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
         }
     } else if let Some(refresh) = get_cookie(req.headers(), REFRESH_COOKIE) {
         if !is_safe_method(req.method()) && !csrf_header_matches(req.headers()) {
-            deny_csrf(state);
+            deny_csrf(state, req.headers(), req.uri().path()).await;
             return Err(AppError::forbidden("token CSRF inválido o ausente"));
         }
         let (user, pair) = rotate_refresh_token(&state.pool, &state.config, &refresh).await?;
@@ -213,12 +222,21 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
     }
 }
 
-fn deny_csrf(state: &AppState) {
+async fn deny_csrf(state: &AppState, headers: &HeaderMap, path: &str) {
     state
         .metrics
         .auth_events
         .with_label_values(&["csrf", "denied"])
         .inc();
+    crate::security::detection::record_event(
+        &state.pool,
+        None,
+        &crate::security::firewall::client_ip(headers),
+        "csrf_denied",
+        path,
+        serde_json::json!({}),
+    )
+    .await;
 }
 
 fn is_safe_method(method: &Method) -> bool {

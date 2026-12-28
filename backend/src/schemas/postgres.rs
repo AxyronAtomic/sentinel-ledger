@@ -40,6 +40,11 @@ pub const TABLES: &[&str] = &[
     "document_embeddings",
     "case_templates",
     "report_schedules",
+    "security_events",
+    "blocked_entities",
+    "security_policies",
+    "containment_actions",
+    "company_ai_settings",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];

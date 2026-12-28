@@ -26,10 +26,11 @@ pub async fn usage_summary(
         i32,
         f64,
         String,
+        String,
         chrono::DateTime<chrono::Utc>,
     )> = sqlx::query_as(
         "SELECT id, provider, model, incident_id, input_tokens, output_tokens,
-                    cost_usd, status, created_at
+                    cost_usd, status, billing_mode, created_at
              FROM ai_usage WHERE company_id = $1
              ORDER BY created_at DESC LIMIT 50",
     )
@@ -48,20 +49,19 @@ pub async fn usage_summary(
                 "output_tokens": row.5,
                 "cost_usd": row.6,
                 "status": row.7,
-                "created_at": row.8,
+                "billing_mode": row.8,
+                "created_at": row.9,
             })
         })
         .collect();
-    let budget = state
-        .config
-        .llm
-        .as_ref()
-        .map(|config| config.monthly_token_budget)
-        .unwrap_or(0);
-    let configured = state.config.llm.is_some();
+    let ai = crate::services::ai_config::effective_ai(&state, &tenant.company_id).await;
+    let budget = ai.monthly_token_budget;
+    let configured = ai.api_key.is_some();
     Ok(Json(json!({
         "configured": configured,
-        "model": state.config.llm.as_ref().map(|config| config.model.clone()),
+        "mode": ai.mode,
+        "billing_mode": ai.billing_mode,
+        "model": if configured { Some(ai.model.clone()) } else { None },
         "monthly_token_budget": budget,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,

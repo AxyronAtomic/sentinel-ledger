@@ -23,7 +23,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 const INCIDENT_COLUMNS: &str =
-    "id, title, severity, status, summary, company_id, assignee_id, tags, closed_at, sla_due_at, created_at, updated_at";
+    "id, title, severity, status, summary, company_id, assignee_id, tags, closed_at, sla_due_at, verdict, verdict_confidence, verdict_reason, verdict_decided_by, verdict_at, quarantined, created_at, updated_at";
 
 fn sla_due_for(
     severity: &str,
@@ -283,6 +283,15 @@ pub async fn create_incident(
         serde_json::to_value(&incident).unwrap_or_default(),
     )
     .await;
+    let _ = crate::security::detection::classify_incident(&state, &tenant.company_id, &incident.id)
+        .await;
+    let incident = sqlx::query_as::<_, Incident>(&format!(
+        "SELECT {INCIDENT_COLUMNS} FROM incidents WHERE id = $1 AND company_id = $2"
+    ))
+    .bind(&incident.id)
+    .bind(&tenant.company_id)
+    .fetch_one(&state.pool)
+    .await?;
     Ok((StatusCode::CREATED, Json(incident)))
 }
 
@@ -723,7 +732,7 @@ pub async fn get_related(
         incident.ok_or_else(|| AppError::not_found("incidente no encontrado"))?;
     let text = format!("{title} {summary}");
     let related_incidents: Vec<serde_json::Value> =
-        if crate::services::embeddings::embeddings_configured(&state) {
+        if crate::services::embeddings::embeddings_configured(&state, &tenant.company_id).await {
             crate::services::embeddings::semantic_search(
             &state,
             &tenant.company_id,

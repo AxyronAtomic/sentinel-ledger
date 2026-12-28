@@ -196,6 +196,57 @@ pub async fn openapi_json() -> Json<Value> {
     );
     add("/api/search", "get", "Búsqueda rankeada en español", true);
     add("/api/ai/usage", "get", "Consumo y presupuesto de IA", true);
+    add("/api/ai/pricing", "get", "Precios de modos de IA", true);
+    add(
+        "/api/ai/settings",
+        "get",
+        "Configuración IA de la empresa",
+        true,
+    );
+    add(
+        "/api/ai/settings",
+        "put",
+        "Configurar IA local/BYO/plataforma",
+        true,
+    );
+    add(
+        "/api/billing/ai-addon",
+        "post",
+        "Activar/desactivar addon IA gestionada",
+        true,
+    );
+    add(
+        "/api/security/policy",
+        "get",
+        "Política de contención",
+        true,
+    );
+    add(
+        "/api/security/policy",
+        "put",
+        "Actualizar política de contención",
+        true,
+    );
+    add("/api/security/events", "get", "Eventos de seguridad", true);
+    add("/api/security/blocked", "get", "Entidades bloqueadas", true);
+    add(
+        "/api/security/detect",
+        "post",
+        "Ejecutar detección de amenazas",
+        true,
+    );
+    add(
+        "/api/incidents/:id/classify",
+        "post",
+        "Clasificar veredicto de incidente",
+        true,
+    );
+    add(
+        "/api/incidents/:id/containment",
+        "get",
+        "Acciones de contención del incidente",
+        true,
+    );
     add(
         "/api/integrations/events",
         "post",

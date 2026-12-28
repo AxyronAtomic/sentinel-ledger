@@ -79,6 +79,7 @@ fn spawn_background_worker(state: AppState) {
                 "webhook.retry",
                 "maintenance.cleanup",
                 "reports.due",
+                "security.detect",
             ] {
                 if let Err(err) =
                     backend::handlers::jobs::enqueue_if_absent(&state.pool, job_type).await

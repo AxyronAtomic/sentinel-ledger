@@ -67,6 +67,9 @@ pub async fn process_jobs(state: &AppState, limit: i64) -> AppResult<usize> {
             "reports.due" => crate::handlers::reports::run_due_reports(state)
                 .await
                 .map(|_| ()),
+            "security.detect" => crate::security::detection::run_detection(state)
+                .await
+                .map(|_| ()),
             other => Err(AppError::bad_request(format!(
                 "job_type desconocido: {other}"
             ))),

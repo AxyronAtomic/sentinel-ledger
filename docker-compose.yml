@@ -67,6 +67,7 @@ services:
       OIDC_JIT_COMPANY_ID: ${OIDC_JIT_COMPANY_ID:-}
       OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-lector}
       OIDC_GROUP_ROLE_MAP: ${OIDC_GROUP_ROLE_MAP:-}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       RUST_LOG: ${RUST_LOG:-sentinel_backend=info,tower_http=info}
     ports:
       - "3000:3000"

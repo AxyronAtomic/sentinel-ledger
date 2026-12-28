@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod ai_settings;
 pub mod analytics;
 pub mod api_keys;
 pub mod attachments;
@@ -26,6 +27,7 @@ pub mod reports;
 pub mod reviews;
 pub mod scim;
 pub mod search;
+pub mod security_api;
 pub mod sso;
 pub mod subscriptions;
 pub mod two_factor;

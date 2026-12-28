@@ -167,6 +167,7 @@ pub async fn login(
     Json(payload): Json<LoginRequest>,
 ) -> AppResult<Response> {
     check_origin(&headers, &state.config)?;
+    let client_ip = crate::security::firewall::client_ip(&headers);
     let email = validate_email(&payload.email)?;
     let row = sqlx::query_as::<_, UserWithPassword>(
         "SELECT id, email, password_hash, role, company_id, name, custom_role_id,
@@ -179,6 +180,15 @@ pub async fn login(
     let row = match row {
         Some(row) => row,
         None => {
+            crate::security::detection::record_event(
+                &state.pool,
+                None,
+                &client_ip,
+                "login_failed",
+                "/api/auth/login",
+                serde_json::json!({"email": email}),
+            )
+            .await;
             state
                 .metrics
                 .auth_events
@@ -189,6 +199,15 @@ pub async fn login(
     };
     let valid = verify_password(payload.password, row.password_hash.clone()).await?;
     if !valid {
+        crate::security::detection::record_event(
+            &state.pool,
+            Some(&row.company_id),
+            &client_ip,
+            "login_failed",
+            "/api/auth/login",
+            serde_json::json!({"email": email}),
+        )
+        .await;
         state
             .metrics
             .auth_events
@@ -200,7 +219,8 @@ pub async fn login(
         return Err(AppError::unauthorized("usuario desactivado"));
     }
     if row.two_factor_enabled {
-        return verify_two_factor_login(&state, &row, payload.totp_code.as_deref()).await;
+        return verify_two_factor_login(&state, &row, payload.totp_code.as_deref(), &client_ip)
+            .await;
     }
     let user = User {
         id: row.id,
@@ -615,6 +635,7 @@ async fn verify_two_factor_login(
     state: &AppState,
     row: &UserWithPassword,
     code: Option<&str>,
+    client_ip: &str,
 ) -> AppResult<Response> {
     let Some(code) = code.map(str::trim).filter(|value| !value.is_empty()) else {
         return Err(AppError::unauthorized("código 2FA requerido"));
@@ -646,6 +667,15 @@ async fn verify_two_factor_login(
         valid = consumed.is_some();
     }
     if !valid {
+        crate::security::detection::record_event(
+            &state.pool,
+            Some(&row.company_id),
+            client_ip,
+            "login_failed",
+            "/api/auth/login",
+            serde_json::json!({"email": row.email, "stage": "2fa"}),
+        )
+        .await;
         state
             .metrics
             .auth_events

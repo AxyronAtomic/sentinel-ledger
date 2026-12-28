@@ -23,6 +23,8 @@ pub fn supported_event(event_type: &str) -> bool {
             | "integration.ingested"
             | "export.run.created"
             | "webhook.test"
+            | "security.verdict"
+            | "security.containment"
     )
 }
 

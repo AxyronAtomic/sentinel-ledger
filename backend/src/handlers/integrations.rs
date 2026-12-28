@@ -265,6 +265,9 @@ async fn ingest_normalized(
             }),
         )
         .await;
+        let _ =
+            crate::security::detection::classify_incident(state, &tenant.company_id, &incident_id)
+                .await;
         return Ok((
             StatusCode::OK,
             Json(IntegrationEventResult {
@@ -343,6 +346,8 @@ async fn ingest_normalized(
         }),
     )
     .await;
+    let _ = crate::security::detection::classify_incident(state, &tenant.company_id, &incident_id)
+        .await;
     Ok((
         StatusCode::CREATED,
         Json(IntegrationEventResult {

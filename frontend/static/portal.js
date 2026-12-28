@@ -49,8 +49,11 @@ async function init() {
       await loadNotifications();
       await loadRules();
       await loadTemplates();
+      await loadAiSettings();
+      await loadSecurityAdmin();
       setupAdminForms();
       setupGapForms();
+      setupSecurityAdminForms();
     }
   } catch (error) {
     document.getElementById('company').innerHTML =
@@ -876,6 +879,177 @@ function setupGapForms() {
         await loadTemplates();
       } catch (error) {
         message.textContent = error.message || 'No se pudo crear la plantilla.';
+        message.className = 'error';
+      }
+    };
+  }
+}
+
+
+async function loadAiSettings() {
+  const message = document.getElementById('ai-settings-message');
+  if (!message) return;
+  try {
+    const [settingsRes, pricingRes] = await Promise.all([
+      auth.authFetch('/api/ai/settings'),
+      auth.authFetch('/api/ai/pricing')
+    ]);
+    if (settingsRes.ok) {
+      const settings = await settingsRes.json();
+      document.getElementById('ai-mode').value = settings.mode || 'local';
+      document.getElementById('ai-base-url').value = settings.base_url || '';
+      document.getElementById('ai-model').value = settings.model || '';
+      document.getElementById('ai-embedding-model').value = settings.embedding_model || '';
+      document.getElementById('ai-budget').value = settings.monthly_token_budget || 100000;
+      document.getElementById('ai-addon-toggle').textContent = settings.ai_platform_addon
+        ? 'Desactivar addon IA gestionada'
+        : 'Activar addon IA gestionada (+USD 49/mes)';
+      message.textContent = 'Modo actual: ' + settings.mode + ' · addon plataforma: ' +
+        (settings.ai_platform_addon ? 'activo' : 'inactivo') + ' · plan: ' + settings.plan;
+    }
+    if (pricingRes.ok) {
+      const pricing = await pricingRes.json();
+      document.getElementById('ai-pricing').textContent =
+        'Precios: local USD 0 · BYO USD 0 (pagas tu proveedor) · IA gestionada plataforma USD ' +
+        pricing.platform_addon_price_usd + '/mes.';
+    }
+  } catch (_error) {}
+}
+
+async function loadSecurityAdmin() {
+  const section = document.getElementById('security-admin-section');
+  if (!section) return;
+  section.hidden = false;
+  try {
+    const policyRes = await auth.authFetch('/api/security/policy');
+    if (policyRes.ok) {
+      const policy = await policyRes.json();
+      document.getElementById('security-mode').value = policy.mode || 'enforce';
+      document.getElementById('security-auto-block').checked = policy.auto_block_ips !== false;
+      document.getElementById('security-auto-disable').checked = !!policy.auto_disable_users;
+    }
+    const blockedRes = await auth.authFetch('/api/security/blocked');
+    const target = document.getElementById('security-blocked-list');
+    if (blockedRes.ok) {
+      const blocked = await blockedRes.json();
+      target.innerHTML = blocked.length
+        ? '<table><thead><tr><th>Tipo</th><th>Valor</th><th>Motivo</th><th>Activo</th><th>Acción</th></tr></thead><tbody>' +
+          blocked.map(function (item) {
+            return '<tr><td>' + auth.escapeHtml(item.kind) + '</td><td>' + auth.escapeHtml(item.value) + '</td><td>' +
+              auth.escapeHtml(item.reason || '') + '</td><td>' + (item.active ? 'sí' : 'no') + '</td><td>' +
+              (item.active ? '<button type="button" data-unblock="' + auth.escapeHtml(item.id) + '">Desbloquear</button>' : '') +
+              '</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<p class="empty">Sin bloqueos.</p>';
+      target.onclick = async function (event) {
+        const button = event.target.closest('[data-unblock]');
+        if (!button) return;
+        const res = await auth.authFetch('/api/security/blocked/' + encodeURIComponent(button.getAttribute('data-unblock')), { method: 'DELETE' });
+        if (res.ok) await loadSecurityAdmin();
+      };
+    }
+    const eventsRes = await auth.authFetch('/api/security/events');
+    const eventsTarget = document.getElementById('security-events-list');
+    if (eventsRes.ok) {
+      const events = await eventsRes.json();
+      eventsTarget.innerHTML = events.length
+        ? '<table><thead><tr><th>Evento</th><th>IP</th><th>Ruta</th><th>Procesado</th><th>Fecha</th></tr></thead><tbody>' +
+          events.slice(0, 30).map(function (item) {
+            return '<tr><td>' + auth.escapeHtml(item.event_type) + '</td><td>' + auth.escapeHtml(item.ip) + '</td><td>' +
+              auth.escapeHtml(item.path) + '</td><td>' + (item.processed_at ? 'sí' : 'no') + '</td><td>' +
+              auth.escapeHtml(auth.formatDate(item.created_at)) + '</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<p class="empty">Sin eventos.</p>';
+    }
+  } catch (_error) {}
+}
+
+function setupSecurityAdminForms() {
+  const aiForm = document.getElementById('ai-settings-form');
+  if (aiForm) {
+    aiForm.onsubmit = async function (event) {
+      event.preventDefault();
+      const message = document.getElementById('ai-settings-message');
+      const payload = {
+        mode: document.getElementById('ai-mode').value,
+        base_url: document.getElementById('ai-base-url').value || null,
+        model: document.getElementById('ai-model').value || null,
+        embedding_model: document.getElementById('ai-embedding-model').value || null,
+        monthly_token_budget: Number(document.getElementById('ai-budget').value) || 100000
+      };
+      const apiKey = document.getElementById('ai-api-key').value.trim();
+      if (apiKey) payload.api_key = apiKey;
+      try {
+        const res = await auth.authFetch('/api/ai/settings', { method: 'PUT', body: JSON.stringify(payload) });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo guardar la configuración de IA.'));
+        message.textContent = 'Configuración de IA guardada.';
+        message.className = 'success';
+        document.getElementById('ai-api-key').value = '';
+        await loadAiSettings();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo guardar la configuración de IA.';
+        message.className = 'error';
+      }
+    };
+  }
+  const addon = document.getElementById('ai-addon-toggle');
+  if (addon) {
+    addon.onclick = async function () {
+      const message = document.getElementById('ai-settings-message');
+      const enable = !addon.textContent.startsWith('Desactivar');
+      try {
+        const res = await auth.authFetch('/api/billing/ai-addon', { method: 'POST', body: JSON.stringify({ enabled: enable }) });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo cambiar el addon.'));
+        const result = await res.json();
+        message.textContent = enable
+          ? 'Addon activado. Factura pendiente: ' + (result.invoice_id || 'creada')
+          : 'Addon desactivado.';
+        message.className = 'success';
+        await loadAiSettings();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo cambiar el addon.';
+        message.className = 'error';
+      }
+    };
+  }
+  const policyForm = document.getElementById('security-policy-form');
+  if (policyForm) {
+    policyForm.onsubmit = async function (event) {
+      event.preventDefault();
+      const message = document.getElementById('security-message');
+      try {
+        const res = await auth.authFetch('/api/security/policy', {
+          method: 'PUT',
+          body: JSON.stringify({
+            mode: document.getElementById('security-mode').value,
+            auto_block_ips: document.getElementById('security-auto-block').checked,
+            auto_disable_users: document.getElementById('security-auto-disable').checked,
+            auto_revoke_keys: true
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo guardar la política.'));
+        message.textContent = 'Política de seguridad guardada.';
+        message.className = 'success';
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo guardar la política.';
+        message.className = 'error';
+      }
+    };
+  }
+  const detect = document.getElementById('security-detect-now');
+  if (detect) {
+    detect.onclick = async function () {
+      const message = document.getElementById('security-message');
+      try {
+        const res = await auth.authFetch('/api/security/detect', { method: 'POST', body: '{}' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo ejecutar la detección.'));
+        const report = await res.json();
+        message.textContent = 'Detección ejecutada: ' + report.threats_found + ' amenazas, ' +
+          report.blocked_ips + ' IPs bloqueadas, ' + report.incidents_created + ' incidentes.';
+        message.className = 'success';
+        await loadSecurityAdmin();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo ejecutar la detección.';
         message.className = 'error';
       }
     };

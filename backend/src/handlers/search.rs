@@ -156,7 +156,7 @@ pub async fn reindex_search(
             "se requiere rol analista o administrador",
         ));
     }
-    if !crate::services::embeddings::embeddings_configured(&state) {
+    if !crate::services::embeddings::embeddings_configured(&state, &tenant.company_id).await {
         return Err(AppError::service_unavailable(
             "búsqueda semántica no configurada; define LLM_EMBEDDING_MODEL",
         ));

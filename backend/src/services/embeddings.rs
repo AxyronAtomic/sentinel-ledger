@@ -34,14 +34,18 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-async fn request_embeddings(state: &AppState, inputs: &[String]) -> Option<Vec<Vec<f32>>> {
-    let config = state.config.llm.as_ref()?;
-    let model = config.embedding_model.as_ref()?;
-    let endpoint = format!("{}/embeddings", config.base_url.trim_end_matches('/'));
+async fn request_embeddings(
+    state: &AppState,
+    ai: &crate::services::ai_config::EffectiveAi,
+    inputs: &[String],
+) -> Option<Vec<Vec<f32>>> {
+    let model = ai.embedding_model.as_ref()?;
+    let api_key = ai.api_key.as_ref()?;
+    let endpoint = format!("{}/embeddings", ai.base_url.trim_end_matches('/'));
     let response = state
         .http
         .post(endpoint)
-        .bearer_auth(&config.api_key)
+        .bearer_auth(api_key)
         .json(&json!({"model": model, "input": inputs}))
         .send()
         .await
@@ -63,15 +67,18 @@ async fn request_embeddings(state: &AppState, inputs: &[String]) -> Option<Vec<V
     Some(vectors)
 }
 
-pub fn embeddings_configured(state: &AppState) -> bool {
-    state
-        .config
-        .llm
-        .as_ref()
-        .is_some_and(|config| config.embedding_model.is_some())
+pub async fn embeddings_configured(state: &AppState, company_id: &str) -> bool {
+    let ai = crate::services::ai_config::effective_ai(state, company_id).await;
+    ai.api_key.is_some() && ai.embedding_model.is_some()
 }
 
 pub async fn reindex_company(state: &AppState, company_id: &str) -> AppResult<usize> {
+    let ai = crate::services::ai_config::effective_ai(state, company_id).await;
+    if ai.api_key.is_none() || ai.embedding_model.is_none() {
+        return Err(crate::error::AppError::service_unavailable(
+            "búsqueda semántica no configurada",
+        ));
+    }
     let mut documents: Vec<(String, String, String)> = Vec::new();
     let incidents: Vec<(String, String)> = sqlx::query_as(
         "SELECT id, title || ' ' || summary FROM incidents WHERE company_id = $1 ORDER BY created_at DESC LIMIT 300",
@@ -111,7 +118,7 @@ pub async fn reindex_company(state: &AppState, company_id: &str) -> AppResult<us
             .iter()
             .map(|(_, _, text)| text.chars().take(2000).collect())
             .collect();
-        let Some(vectors) = request_embeddings(state, &inputs).await else {
+        let Some(vectors) = request_embeddings(state, &ai, &inputs).await else {
             return Err(crate::error::AppError::service_unavailable(
                 "no se pudieron generar embeddings",
             ));
@@ -148,10 +155,11 @@ pub async fn semantic_search(
     query: &str,
     kind: Option<&str>,
 ) -> Option<Vec<(String, String, String, String, String, f64)>> {
-    if !embeddings_configured(state) {
+    let ai = crate::services::ai_config::effective_ai(state, company_id).await;
+    if ai.api_key.is_none() || ai.embedding_model.is_none() {
         return None;
     }
-    let vectors = request_embeddings(state, &[query.to_string()]).await?;
+    let vectors = request_embeddings(state, &ai, &[query.to_string()]).await?;
     let query_vector = vectors.into_iter().next()?;
     let stored: Vec<(String, String, Value)> = sqlx::query_as(
         "SELECT document_type, document_id, embedding FROM document_embeddings

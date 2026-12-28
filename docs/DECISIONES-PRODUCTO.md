@@ -171,3 +171,11 @@ facturación fiscal y soporte humano.
 - Reportes ejecutivos programados por correo, panel de analítica y exportación CSV de auditoría.
 - PWA instalable, modo oscuro, i18n base ES/EN, onboarding guiado y CI con E2E de navegador y carga.
 - Retención por plan, DPA y guía de cumplimiento/residencia.
+
+
+## 9. IA BYO/gestionada y contención autónoma
+
+- Tres modos de IA: local (incluido), BYO (cliente paga su proveedor, incluido en Empresa/Corporativo) y plataforma (addon USD 49/mes con factura pendiente). Claves BYO cifradas con ChaCha20-Poly1305.
+- Motor de seguridad: registra señales (login fallido, rate limit, CSRF, API keys inválidas, inyección), detecta fuerza bruta/abuso/inyección, crea incidentes con veredicto (`ataque_confirmado`, `sospechoso`, `falso_positivo`, `indeterminado`), confianza y razón.
+- Contención automática configurable (`enforce`/`monitor`): cuarentena, bloqueo de IP pública en la API, desactivación opcional de usuarios, acciones registradas y webhooks `security.verdict`/`security.containment`.
+- Detalle en [IA-Y-CONTENCION.md](IA-Y-CONTENCION.md).

@@ -1,3 +1,4 @@
+pub mod ai_config;
 pub mod analyst;
 pub mod connectors;
 pub mod email;
