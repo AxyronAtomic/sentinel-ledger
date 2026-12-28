@@ -178,6 +178,61 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/exports/schedules/:id/runs", get(exports::list_runs))
         .route("/api/exports/runs/:id/download", get(exports::download_run))
+        .route(
+            "/api/assets",
+            get(secops::list_assets).post(secops::create_asset),
+        )
+        .route(
+            "/api/assets/:id",
+            get(secops::get_asset).delete(secops::delete_asset),
+        )
+        .route("/api/assets/:id/commands", post(secops::create_command))
+        .route(
+            "/api/detection-rules",
+            get(secops::list_detection_rules).post(secops::create_detection_rule),
+        )
+        .route(
+            "/api/detection-rules/:id",
+            axum::routing::delete(secops::delete_detection_rule),
+        )
+        .route(
+            "/api/monitor-targets",
+            get(secops::list_monitor_targets).post(secops::create_monitor_target),
+        )
+        .route(
+            "/api/monitor-targets/:id",
+            axum::routing::delete(secops::delete_monitor_target),
+        )
+        .route("/api/monitoring/overview", get(secops::monitoring_overview))
+        .route("/api/monitoring/run", post(secops::run_monitoring_now))
+        .route("/api/protection/overview", get(secops::protection_overview))
+        .route("/api/hardening/overview", get(secops::hardening_overview))
+        .route(
+            "/api/telemetry/events",
+            post(secops::ingest_telemetry_direct),
+        )
+        .route("/api/hunts/run", post(secops::run_hunt))
+        .route(
+            "/api/hunts/saved",
+            get(secops::list_saved_hunts).post(secops::save_hunt),
+        )
+        .route(
+            "/api/hunts/saved/:id",
+            axum::routing::delete(secops::delete_saved_hunt),
+        )
+        .route(
+            "/api/threat-intel/indicators",
+            get(secops::list_indicators).post(secops::create_indicator),
+        )
+        .route(
+            "/api/threat-intel/indicators/:id",
+            axum::routing::delete(secops::delete_indicator),
+        )
+        .route(
+            "/api/incidents/:id/forensics",
+            get(secops::list_forensics).post(secops::request_forensics),
+        )
+        .route("/api/forensics/:id", get(secops::get_forensics))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security::subscription::require_active_access,
@@ -348,6 +403,11 @@ pub fn app(state: AppState) -> Router {
         .route("/api/auth/sso/callback", get(sso::callback))
         .route("/api/auth/logout", post(auth::routes::logout))
         .route("/api/stripe/webhooks", post(webhooks::stripe_webhook))
+        .route("/api/agents/checkin", post(secops::agent_checkin))
+        .route(
+            "/api/agents/commands/:id/ack",
+            post(secops::agent_ack_command),
+        )
         .route("/", get(pages::incidents_page_handler))
         .route("/login", get(pages::login_page))
         .route("/incident/:id", get(pages::incident_detail_handler))

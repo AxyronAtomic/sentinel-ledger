@@ -33,22 +33,26 @@ struct Policy {
     mode: String,
     auto_block_ips: bool,
     auto_disable_users: bool,
+    #[allow(dead_code)]
+    auto_isolate_assets: bool,
 }
 
 async fn load_policy(pool: &sqlx::PgPool, company_id: Option<&str>) -> Policy {
     if let Some(company_id) = company_id {
-        if let Ok(Some((mode, block, disable))) = sqlx::query_as::<_, (String, bool, bool)>(
-            "SELECT mode, auto_block_ips, auto_disable_users
-             FROM security_policies WHERE company_id = $1",
-        )
-        .bind(company_id)
-        .fetch_optional(pool)
-        .await
+        if let Ok(Some((mode, block, disable, isolate))) =
+            sqlx::query_as::<_, (String, bool, bool, bool)>(
+                "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets
+                 FROM security_policies WHERE company_id = $1",
+            )
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
         {
             return Policy {
                 mode,
                 auto_block_ips: block,
                 auto_disable_users: disable,
+                auto_isolate_assets: isolate,
             };
         }
     }
@@ -56,6 +60,7 @@ async fn load_policy(pool: &sqlx::PgPool, company_id: Option<&str>) -> Policy {
         mode: "enforce".to_string(),
         auto_block_ips: true,
         auto_disable_users: false,
+        auto_isolate_assets: true,
     }
 }
 

@@ -51,6 +51,7 @@ async function init() {
       await loadTemplates();
       await loadAiSettings();
       await loadSecurityAdmin();
+      await loadSocPanel();
       setupAdminForms();
       setupGapForms();
       setupSecurityAdminForms();
@@ -1048,10 +1049,62 @@ function setupSecurityAdminForms() {
           report.blocked_ips + ' IPs bloqueadas, ' + report.incidents_created + ' incidentes.';
         message.className = 'success';
         await loadSecurityAdmin();
+      await loadSocPanel();
       } catch (error) {
         message.textContent = error.message || 'No se pudo ejecutar la detección.';
         message.className = 'error';
       }
     };
   }
+}
+
+
+async function loadSocPanel() {
+  const section = document.getElementById('soc-section');
+  if (!section) return;
+  section.hidden = false;
+  try {
+    const [overviewRes, assetsRes, hardeningRes] = await Promise.all([
+      auth.authFetch('/api/monitoring/overview'),
+      auth.authFetch('/api/assets'),
+      auth.authFetch('/api/hardening/overview')
+    ]);
+    if (overviewRes.ok) {
+      const o = await overviewRes.json();
+      document.getElementById('soc-overview').innerHTML =
+        '<p><strong>Activos:</strong> ' + o.assets_total + ' (online ' + o.assets_online +
+        ', offline ' + o.assets_offline + ', aislados ' + o.assets_isolated + ')</p>' +
+        '<p><strong>Telemetría 24h:</strong> ' + o.telemetry_24h +
+        ' · <strong>Controles fallidos:</strong> ' + o.controls_failed +
+        ' · <strong>Hardening fallido:</strong> ' + o.hardening_failed +
+        ' · <strong>Incidentes abiertos:</strong> ' + o.open_incidents + '</p>' +
+        '<p><strong>Monitores:</strong> ' + ((o.monitors || []).map(function (m) {
+          return auth.escapeHtml(m.name + ': ' + m.status);
+        }).join(', ') || 'ninguno') + '</p>';
+    }
+    if (assetsRes.ok) {
+      const assets = await assetsRes.json();
+      document.getElementById('soc-assets-list').innerHTML = assets.length
+        ? '<table><thead><tr><th>Host</th><th>IP</th><th>SO</th><th>Criticidad</th><th>Estado</th><th>Aislado</th></tr></thead><tbody>' +
+          assets.map(function (asset) {
+            return '<tr><td>' + auth.escapeHtml(asset.hostname) + '</td><td>' + auth.escapeHtml(asset.ip) + '</td><td>' +
+              auth.escapeHtml(asset.os) + '</td><td>' + auth.escapeHtml(asset.criticality) + '</td><td>' +
+              auth.escapeHtml(asset.status) + '</td><td>' + (asset.isolated ? 'sí' : 'no') + '</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<p class="empty">Sin activos registrados.</p>';
+    }
+    if (hardeningRes.ok) {
+      const h = await hardeningRes.json();
+      document.getElementById('soc-hardening').innerHTML =
+        '<p><strong>Score de hardening:</strong> ' + Number(h.score_percent || 0).toFixed(1) + '% (' +
+        h.passed + ' OK / ' + h.failed + ' fallidos)</p>' +
+        ((h.findings || []).length
+          ? '<table><thead><tr><th>Host</th><th>Check</th><th>Estado</th><th>Recomendación</th></tr></thead><tbody>' +
+            h.findings.map(function (f) {
+              return '<tr><td>' + auth.escapeHtml(f.hostname) + '</td><td>' + auth.escapeHtml(f.check_name) + '</td><td>' +
+                auth.escapeHtml(f.status) + '</td><td>' + auth.escapeHtml(f.recommendation || '') + '</td></tr>';
+            }).join('') + '</tbody></table>'
+          : '<p class="empty">Sin hallazgos.</p>');
+    }
+  } catch (_error) {}
 }

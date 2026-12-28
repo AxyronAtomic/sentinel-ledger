@@ -307,3 +307,16 @@ Variables nuevas documentadas en `.env.example` y `docker-compose.yml`.
 - **Detección y veredicto**: el motor analiza señales de seguridad, crea incidentes con veredicto (`ataque_confirmado`, `sospechoso`, `falso_positivo`, `indeterminado`), confianza y evidencia; clasifica incidentes automáticamente y permite reevaluarlos en `/api/incidents/:id/classify`.
 - **Contención**: políticas `/api/security/policy` (`enforce`/`monitor`), bloqueo de IPs en la API, cuarentena, acciones `/api/incidents/:id/containment`, eventos salientes `security.verdict` y `security.containment`.
 - Documento completo: [docs/IA-Y-CONTENCION.md](docs/IA-Y-CONTENCION.md).
+
+
+## SecOps completo (monitorización, detección, respuesta, hunting, forense, protección, threat intel y hardening)
+
+- **Agentes y activos**: inventario `/api/assets`, check-in `/api/agents/checkin`, comandos `/api/assets/:id/commands` y confirmación `/api/agents/commands/:id/ack`.
+- **Monitorización**: sondas HTTP `/api/monitor-targets`, resumen `/api/monitoring/overview`, job `monitoring.run`.
+- **Detección**: reglas `/api/detection-rules`, telemetría `/api/telemetry/events`, IoCs `/api/threat-intel/indicators`.
+- **Respuesta**: aislamiento de activo, bloqueo de IP, cuarentena, comandos y acciones `/api/incidents/:id/containment`.
+- **Threat hunting**: `/api/hunts/run`, `/api/hunts/saved`.
+- **Forense**: `/api/incidents/:id/forensics`, `/api/forensics/:id`.
+- **Protección y hardening**: `/api/protection/overview`, `/api/hardening/overview`.
+- **Interfaz**: panel SOC en `/portal` con activos, estado, monitorización y hardening.
+- Documentación y límites: [docs/SECOPS.md](docs/SECOPS.md).

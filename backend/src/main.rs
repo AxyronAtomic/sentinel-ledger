@@ -80,6 +80,7 @@ fn spawn_background_worker(state: AppState) {
                 "maintenance.cleanup",
                 "reports.due",
                 "security.detect",
+                "monitoring.run",
             ] {
                 if let Err(err) =
                     backend::handlers::jobs::enqueue_if_absent(&state.pool, job_type).await

@@ -393,6 +393,18 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <p id="ai-settings-message" class="small" role="status"></p>
 </div>
 </div>
+<div id="soc-section" hidden>
+<h2>Centro de operaciones de seguridad (SOC)</h2>
+<div class="card" id="soc-overview">Cargando...</div>
+<div class="card">
+  <h3>Activos y agentes</h3>
+  <div id="soc-assets-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Hardening y protección</h3>
+  <div id="soc-hardening">Cargando...</div>
+</div>
+</div>
 <div id="security-admin-section" hidden>
 <h2>Seguridad autónoma</h2>
 <div class="card">

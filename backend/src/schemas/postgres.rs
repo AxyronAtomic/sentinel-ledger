@@ -45,6 +45,17 @@ pub const TABLES: &[&str] = &[
     "security_policies",
     "containment_actions",
     "company_ai_settings",
+    "assets",
+    "asset_metrics",
+    "telemetry_events",
+    "detection_rules",
+    "monitor_targets",
+    "asset_commands",
+    "saved_hunts",
+    "threat_indicators",
+    "forensic_collections",
+    "security_controls",
+    "hardening_findings",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];
