@@ -4117,3 +4117,160 @@ pub async fn rollback_playbook_run(
         "rollback_results": rollback_value, "rolled_back_at": rolled_back_at
     })))
 }
+
+#[derive(Debug, Deserialize)]
+pub struct SigmaBacktestRequest {
+    pub sigma_yaml: String,
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+pub async fn backtest_sigma_rule(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Json(payload): Json<SigmaBacktestRequest>,
+) -> AppResult<Json<Value>> {
+    if payload.sigma_yaml.trim().is_empty() {
+        return Err(AppError::bad_request("sigma_yaml obligatorio"));
+    }
+    if payload.sigma_yaml.chars().count() > 200_000 {
+        return Err(AppError::bad_request(
+            "YAML Sigma demasiado grande (máx. 200 KB)",
+        ));
+    }
+    let until = payload.until.unwrap_or_else(Utc::now);
+    let since = payload
+        .since
+        .unwrap_or_else(|| until - chrono::Duration::days(30));
+    if since >= until {
+        return Err(AppError::bad_request(
+            "since debe ser anterior a until (RFC3339)",
+        ));
+    }
+    let limit = payload.limit.unwrap_or(1000).clamp(1, 5000) as i64;
+    let documents = super::secops_sigma::parse_sigma_documents(&payload.sigma_yaml)?;
+    if documents.is_empty() {
+        return Err(AppError::bad_request(
+            "no se encontraron selecciones Sigma válidas en el YAML",
+        ));
+    }
+    let mut rules: Vec<(String, String, super::secops_sigma::SigmaRuleSpec)> = Vec::new();
+    for document in &documents {
+        if let Some(spec) = &document.detection {
+            rules.push((
+                document.title.clone(),
+                document.severity.clone(),
+                spec.clone(),
+            ));
+        } else {
+            return Err(AppError::bad_request(
+                "el backtest solo admite reglas de detección, no correlaciones",
+            ));
+        }
+    }
+    if rules.len() > 20 {
+        return Err(AppError::bad_request("máximo 20 reglas Sigma por backtest"));
+    }
+
+    let rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Value,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT id, event_type, asset_id, process_name, command_line, source_ip, dest_ip,
+                file_hash, file_path, user_name, severity, raw, created_at
+         FROM telemetry_events
+         WHERE company_id = $1 AND created_at >= $2 AND created_at <= $3
+         ORDER BY created_at DESC LIMIT $4",
+    )
+    .bind(&tenant.company_id)
+    .bind(since)
+    .bind(until)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await?;
+    let total_analyzed = rows.len();
+    let mut results = Vec::new();
+    for (name, severity, spec) in &rules {
+        let mut matches = 0usize;
+        let mut samples = Vec::new();
+        for (
+            event_id,
+            event_type,
+            asset_id,
+            process_name,
+            command_line,
+            source_ip,
+            dest_ip,
+            file_hash,
+            file_path,
+            user_name,
+            event_severity,
+            raw,
+            created_at,
+        ) in &rows
+        {
+            let input = super::secops::TelemetryInput {
+                asset_id: asset_id.clone(),
+                event_type: event_type.clone(),
+                process_name: process_name.clone(),
+                command_line: command_line.clone(),
+                source_ip: source_ip.clone(),
+                dest_ip: dest_ip.clone(),
+                file_hash: file_hash.clone(),
+                file_path: file_path.clone(),
+                user_name: user_name.clone(),
+                severity: event_severity.clone(),
+                raw: raw.clone(),
+            };
+            if super::secops_sigma::evaluate_rule(spec, &input) {
+                matches += 1;
+                if samples.len() < 20 {
+                    samples.push(json!({
+                        "event_id": event_id,
+                        "event_type": event_type,
+                        "asset_id": asset_id,
+                        "process_name": process_name,
+                        "source_ip": source_ip,
+                        "user_name": user_name,
+                        "severity": event_severity,
+                        "created_at": created_at
+                    }));
+                }
+            }
+        }
+        results.push(json!({
+            "title": name,
+            "severity": severity,
+            "matches": matches,
+            "match_rate": if total_analyzed == 0 {
+                0.0
+            } else {
+                matches as f64 / total_analyzed as f64
+            },
+            "samples": samples
+        }));
+    }
+    Ok(Json(json!({
+        "since": since,
+        "until": until,
+        "limit": limit,
+        "total_events": total_analyzed,
+        "truncated": total_analyzed as i64 == limit,
+        "rules": results
+    })))
+}

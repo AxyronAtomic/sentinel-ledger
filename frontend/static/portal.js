@@ -1349,6 +1349,28 @@ function setupSocActions() {
     };
   }
 
+  const syslogForm = document.getElementById('soc-syslog-form');
+  if (syslogForm) {
+    syslogForm.onsubmit = async function (event) {
+      event.preventDefault();
+      try {
+        const res = await auth.authFetch('/api/collectors/syslog/bindings', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('soc-syslog-name').value.trim(),
+            exporter_ip: document.getElementById('soc-syslog-ip').value.trim()
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo crear el binding Syslog.'));
+        syslogForm.reset();
+        socMessage('soc-syslog-message', 'Binding Syslog creado.', 'success');
+        await loadSocCollectors();
+      } catch (error) {
+        socMessage('soc-syslog-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
   const uebaSettingsForm = document.getElementById('soc-ueba-settings-form');
   if (uebaSettingsForm) {
     uebaSettingsForm.onsubmit = async function (event) {
@@ -2054,11 +2076,15 @@ async function loadSocCollectors() {
           ' · Bindings NetFlow: ' + c.netflow_bindings +
           ' · Muestras NetFlow 24h: ' + c.netflow_samples_24h +
           ' · Objetivos SNMP: ' + c.snmp_targets +
-          ' · Muestras SNMP 24h: ' + c.snmp_samples_24h;
+          ' · Muestras SNMP 24h: ' + c.snmp_samples_24h +
+          ' · Syslog UDP/TCP: ' + (c.syslog_listener_udp ? 'sí' : 'no') + '/' +
+          (c.syslog_listener_tcp ? 'sí' : 'no') +
+          ' · Bindings Syslog: ' + c.syslog_bindings +
+          ' · Eventos Syslog 24h: ' + c.syslog_events_24h;
       }
     } catch (_error) {}
   }
-  await Promise.allSettled([loadSocScans(), loadSocSnmp(), loadSocNetflow()]);
+  await Promise.allSettled([loadSocScans(), loadSocSnmp(), loadSocNetflow(), loadSocSyslog()]);
 }
 
 async function loadSocScans() {
@@ -2165,6 +2191,39 @@ async function loadSocNetflow() {
         await loadSocCollectors();
       } catch (error) {
         socMessage('soc-netflow-message', error.message || 'Error', 'error');
+      }
+    };
+  });
+}
+
+async function loadSocSyslog() {
+  const list = document.getElementById('soc-syslog-list');
+  if (!list) return;
+  const res = await auth.authFetch('/api/collectors/syslog/bindings');
+  if (!res.ok) return;
+  const bindings = await res.json();
+  list.innerHTML = bindings.length
+    ? '<table><thead><tr><th>Nombre</th><th>IP exportadora</th><th>Creado</th><th>Acciones</th></tr></thead><tbody>' +
+      bindings.map(function (binding) {
+        const actions = canSocManage()
+          ? '<button type="button" class="secondary" data-delete-syslog="' + auth.escapeHtml(binding.id) +
+            '">Eliminar</button>'
+          : 'solo lectura';
+        return '<tr><td>' + auth.escapeHtml(binding.name) + '</td><td>' +
+          auth.escapeHtml(binding.exporter_ip) + '</td><td>' +
+          auth.escapeHtml(auth.formatDate(binding.created_at)) + '</td><td>' + actions + '</td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<p class="empty">Sin bindings Syslog.</p>';
+  list.querySelectorAll('[data-delete-syslog]').forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        const res = await auth.authFetch('/api/collectors/syslog/bindings/' +
+          encodeURIComponent(button.getAttribute('data-delete-syslog')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el binding Syslog.'));
+        socMessage('soc-syslog-message', 'Binding Syslog eliminado.', 'success');
+        await loadSocCollectors();
+      } catch (error) {
+        socMessage('soc-syslog-message', error.message || 'Error', 'error');
       }
     };
   });

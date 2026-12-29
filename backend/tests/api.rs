@@ -56,6 +56,9 @@ fn config_with(database_url: String) -> Config {
         forensic_seal_key: None,
         forensic_worm_retention_days: 30,
         forensic_worm_mode: "GOVERNANCE".to_string(),
+        syslog_udp_listen: None,
+        syslog_tcp_listen: None,
+        syslog_default_company: None,
     }
 }
 
@@ -8075,6 +8078,257 @@ async fn secops_autonomy_sigma_correlation_ueba_baseline_forensic_seal_and_soar_
             "POST",
             &format!("/api/playbooks/runs/{run_id}/rollback"),
             Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn secops_syslog_bindings_ingestion_detection_and_cross_tenant_fail_closed_work() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state.clone());
+
+    // Regla Sigma que debe dispararse con el mensaje syslog (app sshd -> process_name).
+    let sigma = "title: Acceso SSH sospechoso syslog\nlevel: high\nlogsource:\n  category: syslog\ndetection:\n  selection:\n    ProcessName|contains: 'sshd'\n  condition: selection\n";
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/detection-rules/import-sigma",
+            Some(json!({"sigma_yaml": sigma})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/collectors/syslog/bindings",
+            Some(json!({"name": "Firewall", "exporter_ip": "198.51.100.10"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/syslog/bindings",
+            Some(json!({"name": "Firewall perimetral", "exporter_ip": "198.51.100.10"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let binding_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/syslog/bindings",
+            Some(json!({"name": "Duplicado", "exporter_ip": "198.51.100.10"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    let exporter: std::net::IpAddr = "198.51.100.10".parse().unwrap();
+    let processed = backend::handlers::secops_syslog::process_syslog_datagram(
+        &state,
+        exporter,
+        b"<34>Oct 11 22:14:15 fw sshd[123]: Failed password for root from 203.0.113.5",
+    )
+    .await
+    .unwrap();
+    assert_eq!(processed, 1);
+
+    let events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM telemetry_events
+         WHERE company_id = 'ACME-001' AND event_type = 'syslog'
+           AND process_name = 'sshd'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 1);
+    let incidents: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM incidents WHERE company_id = 'ACME-001' AND title = '[DETECCIÓN] Acceso SSH sospechoso syslog'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(incidents, 1);
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/collectors/status", None))
+        .await
+        .unwrap();
+    let status = json_body(res).await;
+    assert_eq!(status["syslog_bindings"], 1);
+    assert!(status["syslog_events_24h"].as_i64().unwrap() >= 1);
+    assert_eq!(status["syslog_listener_udp"], false);
+
+    let res = app
+        .clone()
+        .oneshot(global_viewer(
+            "GET",
+            "/api/collectors/syslog/bindings",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 0);
+    let res = app
+        .clone()
+        .oneshot(global_viewer(
+            "DELETE",
+            &format!("/api/collectors/syslog/bindings/{binding_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Si dos empresas reclaman la misma IP exportadora, se descarta el mensaje.
+    sqlx::query(
+        "INSERT INTO collector_bindings (id, company_id, kind, name, exporter_ip)
+         VALUES ('BDG-AMBIG', 'GLOBAL-002', 'syslog', 'Global', '198.51.100.10')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let processed = backend::handlers::secops_syslog::process_syslog_datagram(
+        &state,
+        exporter,
+        b"<34>Oct 11 22:14:16 fw sshd[124]: ambiguous tenant message",
+    )
+    .await
+    .unwrap();
+    assert_eq!(processed, 0);
+    sqlx::query("DELETE FROM collector_bindings WHERE id = 'BDG-AMBIG'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "DELETE",
+            &format!("/api/collectors/syslog/bindings/{binding_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/collectors/syslog/bindings", None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(res).await.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn sigma_modifiers_and_historical_backtest_work() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let b64 = "RXZpbFBheWxvYWRYWVo=";
+
+    for (line, ip) in [
+        (format!("powershell -e {b64}"), "10.9.8.7"),
+        ("cmd \\u0045\\u0076\\u0069\\u006c\\u0050\\u0061\\u0079\\u006c\\u006f\\u0061\\u0064\\u0058\\u0059\\u005a".to_string(), "10.9.8.8"),
+        ("benign tool".to_string(), "10.9.8.9"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(acme(
+                "POST",
+                "/api/telemetry/events",
+                Some(json!({
+                    "event_type": "process_start",
+                    "command_line": line,
+                    "source_ip": ip,
+                    "user_name": "bt_modifier_user",
+                    "severity": "media"
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    // Importar regla con modificadores cidr + base64: debe detectar solo el evento A.
+    let sigma = "title: Base64 payload desde red interna\nlevel: high\nlogsource:\n  category: process_creation\ndetection:\n  selection:\n    CommandLine|base64|contains: 'EvilPayloadXYZ'\n    SourceIP|cidr: '10.9.8.0/24'\n  condition: selection\n";
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/detection-rules/import-sigma",
+            Some(json!({"sigma_yaml": sigma})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/telemetry/events",
+            Some(json!({
+                "event_type": "process_start",
+                "command_line": format!("powershell -e {b64}"),
+                "source_ip": "10.9.8.7",
+                "user_name": "bt_modifier_user",
+                "severity": "media"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!json_body(res).await["incident_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Backtest con modificación wide y cidr sobre la telemetría histórica.
+    let backtest_yaml = "title: Wide payload\nlevel: medium\nlogsource:\n  category: process_creation\ndetection:\n  selection:\n    CommandLine|wide|contains: 'EvilPayloadXYZ'\n  condition: selection\n---\ntitle: Red interna 10.9.8/24\nlevel: low\nlogsource:\n  category: process_creation\ndetection:\n  selection:\n    SourceIP|cidr: '10.9.8.0/24'\n  condition: selection\n";
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/detection-rules/backtest",
+            Some(json!({"sigma_yaml": backtest_yaml, "limit": 500})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let report = json_body(res).await;
+    let rules = report["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 2);
+    assert!(rules[0]["matches"].as_u64().unwrap() >= 1);
+    assert!(rules[0]["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|sample| sample["source_ip"] == "10.9.8.8"));
+    assert!(rules[1]["matches"].as_u64().unwrap() >= 3);
+    assert_eq!(report["truncated"], false);
+    assert!(report["total_events"].as_u64().unwrap() >= 3);
+
+    // Correlación no soportada en backtest.
+    let corr = "title: Corr\ncorrelation:\n  type: event_count\n  rules:\n    - x\n  timespan: 5m\n  condition:\n    gte: 2\n";
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/detection-rules/backtest",
+            Some(json!({"sigma_yaml": corr})),
         ))
         .await
         .unwrap();

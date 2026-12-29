@@ -482,6 +482,18 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   </form>
   <p id="soc-netflow-message" class="small" role="status"></p>
   <div id="soc-netflow-list">Cargando...</div>
+  <h4>Bindings Syslog (RFC3164/RFC5424 por IP exportadora)</h4>
+  <form id="soc-syslog-form" class="form-spaced" data-soc-perm="company.manage">
+    <label>Nombre
+      <input type="text" id="soc-syslog-name" placeholder="Firewall perimetral" required />
+    </label>
+    <label>IP exportadora
+      <input type="text" id="soc-syslog-ip" placeholder="192.168.1.10" required />
+    </label>
+    <button type="submit">Añadir binding Syslog</button>
+  </form>
+  <p id="soc-syslog-message" class="small" role="status"></p>
+  <div id="soc-syslog-list">Cargando...</div>
 </div>
 <div class="card">
   <h3>Hunting programado</h3>

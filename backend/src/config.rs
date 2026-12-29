@@ -76,6 +76,9 @@ pub struct Config {
     pub forensic_seal_key: Option<String>,
     pub forensic_worm_retention_days: i64,
     pub forensic_worm_mode: String,
+    pub syslog_udp_listen: Option<String>,
+    pub syslog_tcp_listen: Option<String>,
+    pub syslog_default_company: Option<String>,
 }
 
 impl Config {
@@ -284,6 +287,19 @@ impl Config {
                 "COMPLIANCE" => "COMPLIANCE".to_string(),
                 _ => "GOVERNANCE".to_string(),
             },
+            syslog_udp_listen: env::var("SYSLOG_UDP_LISTEN")
+                .ok()
+                .or_else(|| env::var("SYSLOG_LISTEN").ok())
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            syslog_tcp_listen: env::var("SYSLOG_TCP_LISTEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            syslog_default_company: env::var("SYSLOG_DEFAULT_COMPANY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
         })
     }
 

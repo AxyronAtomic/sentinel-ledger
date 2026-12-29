@@ -366,6 +366,12 @@ pub async fn openapi_json() -> Json<Value> {
         "Importar reglas Sigma",
         true,
     );
+    add(
+        "/api/detection-rules/backtest",
+        "post",
+        "Probar reglas Sigma contra telemetría histórica",
+        true,
+    );
     add("/api/telemetry/events", "post", "Ingestar telemetría", true);
     add("/api/monitor-targets", "get", "Listar sondas", true);
     add(
@@ -523,6 +529,24 @@ pub async fn openapi_json() -> Json<Value> {
         "/api/collectors/netflow/bindings/:id",
         "delete",
         "Eliminar binding NetFlow",
+        true,
+    );
+    add(
+        "/api/collectors/syslog/bindings",
+        "get",
+        "Listar bindings syslog",
+        true,
+    );
+    add(
+        "/api/collectors/syslog/bindings",
+        "post",
+        "Crear binding syslog",
+        true,
+    );
+    add(
+        "/api/collectors/syslog/bindings/:id",
+        "delete",
+        "Eliminar binding syslog",
         true,
     );
     add(

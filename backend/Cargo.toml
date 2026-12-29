@@ -21,6 +21,7 @@ bcrypt = "0.15"
 regex = "1.11"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
 # Stripe no publica la versión 0.70 del crate `stripe` (solo existe 0.0.5).
 # Usamos el cliente HTTP oficial compatible con stripe-mock vía STRIPE_API_BASE.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

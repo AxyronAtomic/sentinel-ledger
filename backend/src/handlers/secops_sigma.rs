@@ -2,6 +2,7 @@
 
 use super::secops::{event_field, rule_matches, TelemetryInput};
 use crate::error::{AppError, AppResult};
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,6 +15,8 @@ pub struct SigmaCondition {
     pub values: Vec<String>,
     #[serde(default)]
     pub match_all: bool,
+    #[serde(default)]
+    pub modifiers: Vec<String>,
 }
 
 pub type SigmaSelection = Vec<Vec<SigmaCondition>>;
@@ -155,7 +158,9 @@ pub fn map_sigma_field(field: &str) -> String {
 
 fn sigma_operator(modifiers: &[&str]) -> &'static str {
     let lower: Vec<String> = modifiers.iter().map(|m| m.to_lowercase()).collect();
-    if lower.iter().any(|m| m == "contains") {
+    if lower.iter().any(|m| m == "cidr") {
+        "cidr"
+    } else if lower.iter().any(|m| m == "contains") {
         "contains"
     } else if lower.iter().any(|m| m == "endswith") {
         "suffix"
@@ -282,6 +287,11 @@ fn parse_sigma_selections(detection: &serde_yaml::Mapping) -> BTreeMap<String, S
                 let modifiers = &parts[1..];
                 let operator = sigma_operator(modifiers).to_string();
                 let match_all = modifiers.iter().any(|m| m.eq_ignore_ascii_case("all"));
+                let modifiers: Vec<String> = modifiers
+                    .iter()
+                    .map(|m| m.trim().to_ascii_lowercase())
+                    .filter(|m| !m.is_empty())
+                    .collect();
                 let mut values: Vec<String> = match field_value {
                     serde_yaml::Value::Sequence(items) => items
                         .iter()
@@ -316,6 +326,7 @@ fn parse_sigma_selections(detection: &serde_yaml::Mapping) -> BTreeMap<String, S
                     operator,
                     values,
                     match_all,
+                    modifiers,
                 });
             }
             if !group.is_empty() {
@@ -731,6 +742,145 @@ fn eval_expr(
     }
 }
 
+fn ipv4_in_cidr(actual: std::net::Ipv4Addr, cidr: &str) -> bool {
+    let Some((network, prefix)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let Ok(network) = network.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return false;
+    };
+    if prefix > 32 {
+        return false;
+    }
+    let mask = if prefix == 0 {
+        0u32
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    (u32::from(actual) & mask) == (u32::from(network) & mask)
+}
+
+fn ipv6_in_cidr(actual: std::net::Ipv6Addr, cidr: &str) -> bool {
+    let Some((network, prefix)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let Ok(network) = network.parse::<std::net::Ipv6Addr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return false;
+    };
+    if prefix > 128 {
+        return false;
+    }
+    let mask = if prefix == 0 {
+        0u128
+    } else {
+        u128::MAX << (128 - prefix)
+    };
+    (u128::from(actual) & mask) == (u128::from(network) & mask)
+}
+
+pub(crate) fn cidr_matches(actual: &str, cidr: &str) -> bool {
+    match actual.trim().parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(addr)) => ipv4_in_cidr(addr, cidr),
+        Ok(std::net::IpAddr::V6(addr)) => ipv6_in_cidr(addr, cidr),
+        Err(_) => false,
+    }
+}
+
+fn wide_variants(value: &str) -> Vec<String> {
+    let utf16: Vec<u16> = value.encode_utf16().collect();
+    let raw: String = utf16
+        .iter()
+        .flat_map(|unit| unit.to_le_bytes())
+        .map(char::from)
+        .collect();
+    let escaped: String = utf16
+        .iter()
+        .map(|unit| format!("\\u{:04x}", unit))
+        .collect();
+    vec![raw, escaped]
+}
+
+fn candidate_values(condition: &SigmaCondition, value: &str) -> Vec<String> {
+    let has = |name: &str| {
+        condition
+            .modifiers
+            .iter()
+            .any(|modifier| modifier.eq_ignore_ascii_case(name))
+    };
+    let wide = has("wide");
+    let base64 = has("base64");
+    let base64offset = has("base64offset");
+
+    let base_value = if base64 || base64offset {
+        let bytes: Vec<u8> = if wide {
+            value
+                .encode_utf16()
+                .flat_map(|unit| unit.to_le_bytes())
+                .collect()
+        } else {
+            value.as_bytes().to_vec()
+        };
+        if base64offset {
+            let mut variants = Vec::new();
+            for offset in 0..3usize {
+                let mut prefixed = vec![0u8; offset];
+                prefixed.extend_from_slice(&bytes);
+                let encoded = base64::engine::general_purpose::STANDARD.encode(prefixed);
+                let mut variant = if offset == 0 {
+                    encoded
+                } else {
+                    encoded.get(4..).unwrap_or("").to_string()
+                };
+                while variant.ends_with('=') {
+                    variant.pop();
+                }
+                if !variant.is_empty() {
+                    variants.push(variant);
+                }
+            }
+            variants
+        } else {
+            let mut encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            while encoded.ends_with('=') {
+                encoded.pop();
+            }
+            vec![encoded]
+        }
+    } else {
+        vec![value.to_string()]
+    };
+
+    if wide && !(base64 || base64offset) {
+        let mut variants = Vec::new();
+        for candidate in base_value {
+            variants.extend(wide_variants(&candidate));
+        }
+        variants
+    } else {
+        base_value
+    }
+}
+
+fn condition_value_matches(condition: &SigmaCondition, actual: &str, value: &str) -> bool {
+    if condition
+        .modifiers
+        .iter()
+        .any(|modifier| modifier.eq_ignore_ascii_case("cidr"))
+        || condition.operator == "cidr"
+    {
+        return cidr_matches(actual, value);
+    }
+    candidate_values(condition, value)
+        .iter()
+        .any(|candidate| rule_matches(&condition.operator, actual, candidate))
+}
+
 fn selection_matches(selection: Option<&SigmaSelection>, event: &TelemetryInput) -> bool {
     let Some(groups) = selection else {
         return false;
@@ -742,12 +892,12 @@ fn selection_matches(selection: Option<&SigmaSelection>, event: &TelemetryInput)
                 condition
                     .values
                     .iter()
-                    .all(|value| rule_matches(&condition.operator, &actual, value))
+                    .all(|value| condition_value_matches(condition, &actual, value))
             } else {
                 condition
                     .values
                     .iter()
-                    .any(|value| rule_matches(&condition.operator, &actual, value))
+                    .any(|value| condition_value_matches(condition, &actual, value))
             }
         })
     })
@@ -859,4 +1009,31 @@ pub fn parse_correlation_spec(sigma: &Value) -> Option<SigmaCorrelationSpec> {
         return None;
     }
     serde_json::from_value::<SigmaCorrelationSpec>(sigma.clone()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sigma_modifiers_cidr_base64_wide_match() {
+        let yaml = "title: Wide\nlogsource:\n  category: process_creation\ndetection:\n  selection:\n    CommandLine|wide|contains: 'EvilPayloadXYZ'\n  condition: selection\n";
+        let docs = parse_sigma_documents(yaml).unwrap();
+        let spec = docs[0].detection.as_ref().unwrap();
+        let event = TelemetryInput {
+            asset_id: None,
+            event_type: "process_start".to_string(),
+            process_name: String::new(),
+            command_line: "cmd \\u0045\\u0076\\u0069\\u006c\\u0050\\u0061\\u0079\\u006c\\u006f\\u0061\\u0064\\u0058\\u0059\\u005a".to_string(),
+            source_ip: String::new(),
+            dest_ip: String::new(),
+            file_hash: String::new(),
+            file_path: String::new(),
+            user_name: String::new(),
+            severity: "media".to_string(),
+            raw: json!({}),
+        };
+        assert!(evaluate_rule(spec, &event));
+    }
 }

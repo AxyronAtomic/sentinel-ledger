@@ -1314,14 +1314,25 @@ pub async fn process_netflow_datagram(
     if flows.is_empty() {
         return Ok(0);
     }
-    let bound: Option<String> = sqlx::query_scalar(
+    let bound: Vec<String> = sqlx::query_scalar(
         "SELECT company_id FROM collector_bindings
-         WHERE kind = 'netflow' AND exporter_ip = $1 AND enabled = TRUE LIMIT 1",
+         WHERE kind = 'netflow' AND exporter_ip = $1 AND enabled = TRUE LIMIT 2",
     )
     .bind(exporter.to_string())
-    .fetch_optional(&state.pool)
+    .fetch_all(&state.pool)
     .await?;
-    let Some(company_id) = bound.or_else(|| state.config.netflow_default_company.clone()) else {
+    if bound.len() > 1 {
+        tracing::error!(
+            exporter = %exporter,
+            "IP exportadora NetFlow vinculada a varias empresas; paquete descartado para evitar fuga entre tenants"
+        );
+        return Ok(0);
+    }
+    let Some(company_id) = bound
+        .into_iter()
+        .next()
+        .or_else(|| state.config.netflow_default_company.clone())
+    else {
         tracing::warn!(exporter = %exporter, "NetFlow sin binding de empresa; paquete descartado");
         return Ok(0);
     };
@@ -1554,12 +1565,30 @@ pub async fn list_collector_status(
     .bind(&tenant.company_id)
     .fetch_one(&state.pool)
     .await?;
+    let syslog_bindings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM collector_bindings
+         WHERE company_id = $1 AND kind = 'syslog' AND enabled = TRUE",
+    )
+    .bind(&tenant.company_id)
+    .fetch_one(&state.pool)
+    .await?;
+    let recent_syslog: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM telemetry_events
+         WHERE company_id = $1 AND event_type = 'syslog' AND created_at >= NOW() - INTERVAL '24 hours'",
+    )
+    .bind(&tenant.company_id)
+    .fetch_one(&state.pool)
+    .await?;
     Ok(Json(json!({
         "netflow_listener": state.config.netflow_listen.is_some(),
         "netflow_bindings": netflow_bindings,
         "snmp_targets": snmp_targets,
         "netflow_samples_24h": recent_netflow,
-        "snmp_samples_24h": recent_snmp
+        "snmp_samples_24h": recent_snmp,
+        "syslog_listener_udp": state.config.syslog_udp_listen.is_some(),
+        "syslog_listener_tcp": state.config.syslog_tcp_listen.is_some(),
+        "syslog_bindings": syslog_bindings,
+        "syslog_events_24h": recent_syslog
     })))
 }
 

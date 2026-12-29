@@ -51,6 +51,12 @@ async fn main() {
     if let Some(listen) = state.config.netflow_listen.clone() {
         backend::handlers::secops_collectors::spawn_netflow_listener(state.clone(), listen);
     }
+    if let Some(listen) = state.config.syslog_udp_listen.clone() {
+        backend::handlers::secops_syslog::spawn_syslog_udp_listener(state.clone(), listen);
+    }
+    if let Some(listen) = state.config.syslog_tcp_listen.clone() {
+        backend::handlers::secops_syslog::spawn_syslog_tcp_listener(state.clone(), listen);
+    }
     spawn_background_worker(state.clone());
 
     tracing::info!(%addr, "Sentinel Ledger backend escuchando");

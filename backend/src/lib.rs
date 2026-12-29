@@ -324,12 +324,24 @@ pub fn app(state: AppState) -> Router {
             axum::routing::delete(secops_collectors::delete_netflow_binding),
         )
         .route(
+            "/api/collectors/syslog/bindings",
+            get(secops_syslog::list_syslog_bindings).post(secops_syslog::create_syslog_binding),
+        )
+        .route(
+            "/api/collectors/syslog/bindings/:id",
+            axum::routing::delete(secops_syslog::delete_syslog_binding),
+        )
+        .route(
             "/api/hardening/remediate",
             post(secops_advanced::remediate_hardening),
         )
         .route(
             "/api/detection-rules/import-sigma",
             post(secops_advanced::import_sigma_rules),
+        )
+        .route(
+            "/api/detection-rules/backtest",
+            post(secops_advanced::backtest_sigma_rule),
         )
         .route("/api/ueba/anomalies", get(secops_advanced::ueba_anomalies))
         .route("/api/ueba/analyze", post(secops_advanced::analyze_ueba))
