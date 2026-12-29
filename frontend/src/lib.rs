@@ -21,7 +21,7 @@ const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
 <header>
   <div class="topbar">
     <h1>Sentinel Ledger</h1>
-    <nav><a href="/comercial">Producto y propuesta</a></nav>
+    <nav><a href="/comercial">Producto</a></nav>
   </div>
 </header>
 <main class="auth-wrap" id="main-content" tabindex="-1">
@@ -303,14 +303,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <h2>Plan y facturación</h2>
 <div class="card" id="plans-list">
   <p class="small">Elige un plan y ciclo para abrir Stripe Checkout. Sin configuración de Stripe el cobro no se realiza.</p>
-  <div class="actions">
-    <button type="button" data-checkout-plan="equipo" data-checkout-cycle="monthly">Equipo mensual — USD 99</button>
-    <button type="button" data-checkout-plan="equipo" data-checkout-cycle="annual">Equipo anual — USD 990</button>
-    <button type="button" data-checkout-plan="empresa" data-checkout-cycle="monthly">Empresa mensual — USD 299</button>
-    <button type="button" data-checkout-plan="empresa" data-checkout-cycle="annual">Empresa anual — USD 2.988</button>
-    <button type="button" data-checkout-plan="corporativo" data-checkout-cycle="monthly">Corporativo mensual — USD 799</button>
-    <button type="button" data-checkout-plan="corporativo" data-checkout-cycle="annual">Corporativo anual — USD 7.990</button>
-  </div>
+  <div class="actions" id="billing-plans" aria-live="polite">Cargando planes...</div>
   <div class="actions">
     <button type="button" id="billing-portal" class="secondary">Portal de cliente Stripe</button>
   </div>
@@ -644,7 +637,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <p id="soc-playbook-message" class="small" role="status"></p>
   <div class="form-spaced">
     <label>ID de incidente para ejecutar o simular (opcional)
-      <input type="text" id="soc-playbook-incident" placeholder="INC-001" />
+      <input type="text" id="soc-playbook-incident" placeholder="ID del incidente" />
     </label>
     <p class="small">La simulación (dry-run) calcula qué pasos se ejecutarían y cuáles requieren aprobación sin persistir cambios ni ejecutar acciones.</p>
   </div>
@@ -881,6 +874,10 @@ pub fn static_asset(name: &str) -> Option<(&'static str, &'static str)> {
         "commercial.css" => Some((
             "text/css; charset=utf-8",
             include_str!("../static/commercial.css"),
+        )),
+        "commercial.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/commercial.js"),
         )),
         "auth.js" => Some((
             "application/javascript; charset=utf-8",

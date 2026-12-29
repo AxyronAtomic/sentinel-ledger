@@ -2,9 +2,9 @@
 
 ## Auditoría
 
-- Todas las acciones sensibles se registran en `audit_logs`: registro, login, 2FA, SSO, invitaciones, cambios de rol, reglas de ingesta, webhooks, exportaciones, pagos, cambios de plan, SCIM, borrado y exportación.
+- Todas las acciones sensibles se registran en `audit_logs`: registro, login, 2FA, SSO, invitaciones, cambios de rol/estado de usuarios, reglas de ingesta, webhooks, exportaciones, pagos, cambios de plan, SCIM, API keys, acciones de contención/SOAR, sellado forense, borrado y exportación.
 - Consulta: `GET /api/audit-logs?action=...&limit=...` (administrador o permiso `audit.read`).
-- Exportación: `GET /api/audit-logs/export.csv` con BOM UTF-8.
+- Exportación: `GET /api/audit-logs/export.csv` con BOM UTF-8; el portal incluye botón de descarga para roles con `company.manage` o `audit.read`.
 
 ## Retención
 
@@ -12,6 +12,9 @@
 - Entregas de webhooks con más de 90 días se eliminan.
 - Incidentes: 12 meses en plan Equipo y 24 meses en Empresa/Corporativo por defecto. Se puede fijar `INCIDENT_RETENTION_DAYS` para sobrescribir.
 - La limpieza corre como job encolado y procesado por el worker.
+- Evidencia forense: cadena de custodia en `forensic_custody_events` y sellos en
+  `forensic_seals`; el sellado en producción exige `FORENSIC_SEAL_KEY` y el WORM
+  real requiere S3 con Object Lock configurado.
 
 ## Privacidad y derechos
 

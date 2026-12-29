@@ -21,7 +21,7 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
             sku: "SENTINEL-LEDGER-EQUIPO".to_string(),
             name: "Sentinel Ledger Equipo".to_string(),
             description:
-                "Trazabilidad de incidentes, evidencias y decisiones para un equipo pequeño."
+                "Plataforma SecOps multiempresa para equipos pequeños: activos, detección, evidencia, respuesta y trazabilidad."
                     .to_string(),
             independent: true,
             cyber_core_required: false,
@@ -32,17 +32,16 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
             publication_status: "vigente".to_string(),
             conditions: vec![
                 "Hasta 10 usuarios y 1 empresa.".to_string(),
-                "Incidentes, evidencias y decisiones sin cargos por volumen.".to_string(),
-                "Incluye exportación CSV/Excel, API REST y correo de soporte hábil (48 h)."
-                    .to_string(),
-                "Sin cargo automático por exceso: aviso y 30 días de gracia para elegir plan."
+                "Incidentes, evidencias, decisiones y auditoría sin cargos por volumen.".to_string(),
+                "Incluye agentes, colectores, exportación CSV/Excel y API REST.".to_string(),
+                "Prueba de 30 días; sin cargo automático por exceso: aviso y 30 días de gracia."
                     .to_string(),
             ],
         },
         CatalogProduct {
             sku: "SENTINEL-LEDGER-EMPRESA".to_string(),
             name: "Sentinel Ledger Empresa".to_string(),
-            description: "Operación multi-equipo con integraciones y soporte prioritario."
+            description: "Operación SecOps multi-equipo con SSO, SCIM, integraciones SIEM/EDR y exportaciones programadas."
                 .to_string(),
             independent: true,
             cyber_core_required: false,
@@ -54,14 +53,15 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
             conditions: vec![
                 "Hasta 50 usuarios y 1 empresa.".to_string(),
                 "Incluye todas las funciones del plan Equipo.".to_string(),
-                "API de integración para SIEM/EDR y exportaciones programadas.".to_string(),
-                "Soporte prioritario por correo (24 h hábil) y retención de 24 meses.".to_string(),
+                "Integraciones SIEM/EDR, exportaciones programadas y retención de 24 meses."
+                    .to_string(),
+                "Prueba de 30 días y anual equivalente a 10 meses.".to_string(),
             ],
         },
         CatalogProduct {
             sku: "SENTINEL-LEDGER-CORPORATIVO".to_string(),
             name: "Sentinel Ledger Corporativo".to_string(),
-            description: "Cobertura para organizaciones con varias unidades o mayor volumen."
+            description: "Cobertura SecOps para organizaciones con varias unidades y mayor volumen."
                 .to_string(),
             independent: true,
             cyber_core_required: false,
@@ -71,10 +71,10 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
             contracted_seats: 200,
             publication_status: "vigente".to_string(),
             conditions: vec![
-                "Hasta 200 usuarios; varias unidades a cotizar sin recargo oculto.".to_string(),
-                "Incluye todo el plan Empresa y acompañamiento de incorporación.".to_string(),
-                "Soporte prioritario y revisión conjunta de seguridad.".to_string(),
-                "Precio congelado 12 meses para los primeros 10 clientes de piloto.".to_string(),
+                "Hasta 200 usuarios y varias unidades.".to_string(),
+                "Incluye todo el plan Empresa.".to_string(),
+                "Acompañamiento de incorporación y revisión conjunta de seguridad.".to_string(),
+                "Prueba de 30 días y anual equivalente a 10 meses.".to_string(),
             ],
         },
     ]

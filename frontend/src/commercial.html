@@ -3,9 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex, nofollow">
-  <meta name="description" content="Propuesta en revisión de Sentinel Ledger, una herramienta para revisar incidentes, evidencias y decisiones.">
-  <title>Sentinel Ledger — Revisa con evidencia</title>
+  <meta name="description" content="Sentinel Ledger: plataforma SecOps multiempresa con monitoreo, detección, contención, forense, SOAR, UEBA, agentes y trazabilidad de evidencia.">
+  <title>Sentinel Ledger — Plataforma SecOps con trazabilidad</title>
   <link rel="stylesheet" href="/static/commercial.css">
 </head>
 <body>
@@ -13,10 +12,11 @@
   <header class="site-header">
     <a class="wordmark" href="/comercial" aria-label="Sentinel Ledger, inicio">Sentinel <span>Ledger</span></a>
     <nav class="site-nav" aria-label="Navegación principal">
-      <a href="#metodo">Cómo funciona</a>
+      <a href="#capacidades">Capacidades</a>
+      <a href="#flujo">Operación</a>
       <a href="#precios">Precios</a>
       <a href="#limites">Límites</a>
-      <a class="nav-demo" href="/login">Iniciar sesión</a>
+      <a class="nav-login" href="/login">Iniciar sesión</a>
     </nav>
   </header>
 
@@ -24,176 +24,153 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow">Revisión de incidentes, con trazabilidad</p>
-          <h1 id="hero-title">Cada decisión debe poder volver a su evidencia.</h1>
-          <p class="hero-lede">Sentinel Ledger organiza incidentes, evidencias y decisiones para que un equipo pueda revisar qué sabe, qué supone y qué necesita verificar.</p>
+          <p class="eyebrow">SecOps multiempresa con evidencia trazable</p>
+          <h1 id="hero-title">Detecta, contiene y documenta cada incidente.</h1>
+          <p class="hero-lede">Sentinel Ledger reúne monitoreo, detección autónoma, respuesta, forense, threat intelligence, hardening, UEBA y SOAR en una plataforma con agentes para Linux, macOS y Windows.</p>
           <div class="action-row">
-            <a class="button-link" href="/login">Iniciar sesión</a>
-            <a class="text-link" href="#precios">Ver planes y condiciones</a>
+            <a class="button-link" href="/login">Entrar a la plataforma</a>
+            <a class="text-link" href="#capacidades">Ver capacidades reales</a>
           </div>
-          <p class="proposal-note">Planes de lanzamiento con 30 días de prueba. Sin cobro automático por exceso y sin ejecución sobre equipos reales.</p>
+          <p class="hero-note">Autenticación real con PostgreSQL, sesiones JWT/cookies HttpOnly, CSRF, RBAC, SSO OIDC, SCIM y auditoría exportable.</p>
         </div>
-        <aside class="sample-panel" aria-label="Vista ilustrativa de una revisión sintética">
-          <p class="sample-meta">Vista de ejemplo · datos sintéticos</p>
-          <h2>Una revisión conserva la diferencia entre evidencia y conclusión.</h2>
+        <aside class="platform-panel" aria-label="Módulos incluidos en Sentinel Ledger">
+          <p class="panel-meta">Qué incluye la plataforma</p>
+          <h2>De la telemetría del host a la decisión y el sello forense.</h2>
           <dl>
-            <div class="sample-row">
-              <dt>Hecho</dt>
-              <dd>Intentos repetidos de autenticación aparecen en el registro.<span class="sample-source">Fuente de demo: EV-001</span></dd>
+            <div class="detail-row">
+              <dt>Agentes</dt>
+              <dd>Linux/macOS y Windows, con instaladores que incorporan automáticamente las herramientas del host.</dd>
             </div>
-            <div class="sample-row">
-              <dt>Hipótesis</dt>
-              <dd>La actividad podría requerir revisión; la intención no queda atribuida.</dd>
+            <div class="detail-row">
+              <dt>Detección</dt>
+              <dd>Reglas propias, Sigma con condiciones booleanas/correlación, backtest y veredicto automático explicable.</dd>
             </div>
-            <div class="sample-row">
-              <dt>Dato faltante</dt>
-              <dd>Los registros de ejemplo no confirman acceso exitoso ni impacto.</dd>
+            <div class="detail-row">
+              <dt>Respuesta</dt>
+              <dd>Bloqueo de IP, aislamiento de activos por agente, cuarentena, SOAR con aprobaciones y rollback.</dd>
+            </div>
+            <div class="detail-row">
+              <dt>Forense</dt>
+              <dd>Cadena de custodia encadenada, hash/HMAC, sellado WORM en S3 Object Lock y verificación de objetos.</dd>
             </div>
           </dl>
         </aside>
       </div>
     </section>
 
-    <section class="principles" id="metodo" aria-labelledby="method-title">
+    <section class="capabilities" id="capacidades" aria-labelledby="capabilities-title">
       <div class="section-heading">
-        <p class="eyebrow">Una revisión, no una conclusión automática</p>
-        <h2 id="method-title">Primero, separar lo que sabemos de lo que falta.</h2>
-        <p>El análisis local muestra sus límites junto con cada afirmación. Una hipótesis no se presenta como hecho y la ausencia de evidencia no se rellena con una respuesta inventada.</p>
+        <p class="eyebrow">Módulos conectados sobre PostgreSQL</p>
+        <h2 id="capabilities-title">Una plataforma integrada con datos persistentes.</h2>
+        <p>Los datos operativos se guardan en PostgreSQL con separación por empresa y se exponen por la API autenticada. La interfaz consume esos datos reales; no incrusta casos ni métricas de ejemplo.</p>
       </div>
-      <div class="principle-list">
+      <div class="capability-list">
         <article>
-          <h3>Hechos con fuente</h3>
-          <p>Cada hecho conserva el identificador de la evidencia que lo respalda.</p>
+          <h3>Detección y contención autónoma</h3>
+          <p>Reglas de eventos, Sigma, correlación multi-evento, IoCs, UEBA con línea base y supresiones. Los veredictos quedan en el incidente con confianza, motivo y acciones de contención registradas.</p>
         </article>
         <article>
-          <h3>Hipótesis visibles</h3>
-          <p>Las interpretaciones se distinguen de los registros observados.</p>
+          <h3>Agentes y herramientas automáticas</h3>
+          <p>Agentes Linux/macOS/Windows con check-in, métricas, controles, hardening y comandos. Los instaladores instalan automáticamente utilidades del host y las reportan en <code>tool_inventory</code>.</p>
         </article>
         <article>
-          <h3>Faltantes explícitos</h3>
-          <p>El equipo puede ver qué dato debe comprobar antes de decidir.</p>
+          <h3>Colectores de red e infraestructura</h3>
+          <p>SNMP v2c/v3 authNoPriv con inventario de interfaces, SNMP traps v1/v2c, NetFlow/IPFIX con IPv4/IPv6 y campos variables, sFlow v5 y Syslog UDP/TCP, con bindings por IP exportadora y descarte fail-closed entre tenants.</p>
+        </article>
+        <article>
+          <h3>Forense y cadena de custodia</h3>
+          <p>Recolección de artefactos y metadatos, evidencia firmada, cadena de custodia con hashes encadenados, sellado con clave dedicada y verificación del objeto almacenado. En producción <code>FORENSIC_SEAL_KEY</code> es obligatoria.</p>
+        </article>
+        <article>
+          <h3>SOAR, UEBA y analítica</h3>
+          <p>Playbooks con pasos condicionales, reintentos, aprobación humana, cancelación cooperativa y rollback de acciones reversibles. UEBA por tenant, hunting programado, reportes ejecutivos y jobs en segundo plano con salud visible.</p>
+        </article>
+        <article>
+          <h3>Identidad, seguridad y operación</h3>
+          <p>Roles personalizados, API keys con scopes, 2FA TOTP, SSO OIDC, SCIM 2.0, auditoría CSV, límites por plan, readiness, apagado ordenado con SIGTERM y pruebas de soak/HA locales.</p>
         </article>
       </div>
     </section>
 
-    <section id="flujo" aria-labelledby="flow-title">
+    <section class="flow-section" id="flujo" aria-labelledby="flow-title">
       <div class="section-heading">
-        <p class="eyebrow">Del registro a una decisión revisable</p>
+        <p class="eyebrow">Del host a la decisión</p>
         <h2 id="flow-title">El contexto sigue unido al caso.</h2>
       </div>
       <div class="flow-list">
         <article>
-          <span class="flow-mark">Evidencia</span>
-          <h3>Reúne el material del caso</h3>
-          <p>Consulta el incidente y sus evidencias en el mismo espacio de revisión.</p>
+          <span class="flow-mark">01 · Observar</span>
+          <h3>Agentes, colectores y sensores</h3>
+          <p>El inventario, las métricas, la telemetría y los flujos de red alimentan un mismo plano de datos multiempresa.</p>
         </article>
         <article>
-          <span class="flow-mark">Análisis</span>
-          <h3>Examina hechos y dudas</h3>
-          <p>El analista local organiza hechos, hipótesis y datos faltantes sin conectarse a un proveedor externo.</p>
+          <span class="flow-mark">02 · Decidir</span>
+          <h3>Detección explicable</h3>
+          <p>Reglas, Sigma y correlación generan veredictos con confianza y evidencia. La política del tenant decide si se aplica contención automática.</p>
         </article>
         <article>
-          <span class="flow-mark">Decisión</span>
-          <h3>Registra el motivo</h3>
-          <p>Deja una decisión asociada al autor, la evidencia citada y el momento del registro.</p>
+          <span class="flow-mark">03 · Actuar y conservar</span>
+          <h3>Respuesta y forense</h3>
+          <p>SOAR ejecuta acciones aprobadas o automáticas; la cadena de custodia conserva la integridad de la evidencia y permite verificarla después.</p>
         </article>
       </div>
     </section>
 
-    <section class="ledger-section" id="registro" aria-labelledby="ledger-title">
+    <section class="ai-section" id="ia" aria-labelledby="ai-title">
       <div class="ledger-grid">
-        <h2 id="ledger-title">Un historial que explica el porqué.</h2>
+        <h2 id="ai-title">IA local, BYO o gestionada por la plataforma.</h2>
         <div>
-          <p>El propósito del producto es que el equipo pueda reconstruir la revisión, no automatizar la contención.</p>
+          <p>El análisis puede ejecutarse con el analista determinista local, con la API compatible OpenAI del cliente (clave cifrada en base de datos) o con el modelo gestionado de la plataforma mediante addon mensual. El presupuesto y consumo de tokens quedan registrados por empresa.</p>
           <ul class="ledger-points">
-            <li>Incidentes y evidencias separados por empresa en la demo.</li>
-            <li>Decisiones con autor, motivo y evidencia vinculada.</li>
-            <li>Roles separados: lector, analista, aprobador y administrador.</li>
-            <li>Exportación del historial de decisiones en CSV y Excel.</li>
-            <li>Ingesta de alertas SIEM/EDR mediante API key e idempotencia por identificador.</li>
+            <li>Separación estricta por empresa en consultas, adjuntos, evidencias y auditoría.</li>
+            <li>Exportación CSV/Excel de decisiones y CSV de auditoría.</li>
+            <li>Ingesta normalizada e idempotente para SIEM/EDR y agentes.</li>
+            <li>Webhooks salientes firmados con HMAC y reintentos.</li>
+            <li>Panel SOC con permisos por rol y acciones auditables.</li>
           </ul>
         </div>
       </div>
     </section>
 
-    <section class="demo-section" id="muestra" aria-labelledby="demo-title">
+    <section class="pricing-section" id="precios" aria-labelledby="pricing-title">
       <div class="section-heading">
-        <p class="eyebrow">Muestra verificable</p>
-        <h2 id="demo-title">La evidencia no afirma más de lo que contiene.</h2>
-        <p>Este ejemplo procede del conjunto local de prueba; no es una detección ni un incidente real.</p>
-      </div>
-      <article class="demo-record">
-        <p>Incidente sintético INC-001 · servidor de facturación</p>
-        <h3>Intentos repetidos de autenticación</h3>
-        <dl>
-          <div class="sample-row">
-            <dt>Hecho</dt>
-            <dd>El registro describe intentos repetidos desde 203.0.113.45 entre 08:10 y 08:30 UTC.<span class="sample-source">Evidencia EV-001</span></dd>
-          </div>
-          <div class="sample-row">
-            <dt>Contexto</dt>
-            <dd>Una alerta indica que se bloqueó tráfico entrante desde 203.0.113.0/24.<span class="sample-source">Evidencia EV-002</span></dd>
-          </div>
-          <div class="sample-row">
-            <dt>Por verificar</dt>
-            <dd>El conjunto no confirma que hubiera una autenticación exitosa ni qué impacto tuvo.</dd>
-          </div>
-        </dl>
-        <a href="/login">Iniciar sesión</a>
-      </article>
-    </section>
-
-    <section class="measurement-section" id="precios" aria-labelledby="pricing-title">
-      <div class="section-heading">
-        <p class="eyebrow">Precios claros y sin sorpresas</p>
+        <p class="eyebrow">Catálogo vigente</p>
         <h2 id="pricing-title">Un precio por equipo, no por cada incidente.</h2>
-        <p>Todos los planes incluyen 30 días de prueba, exportación CSV/Excel, API REST y soporte por correo. Puedes cancelar cuando quieras.</p>
+        <p>Los planes se cargan desde el catálogo público de la API. Todos incluyen prueba de 30 días, exportación CSV/Excel, API REST y acceso a los módulos SecOps.</p>
       </div>
-      <div class="flow-list">
-        <article>
-          <span class="flow-mark">USD 99/mes</span>
-          <h3>Equipo</h3>
-          <p>Hasta 10 usuarios y 1 empresa. Incidentes, evidencias y decisiones sin cargos por volumen. Anual: USD 990 (2 meses de ahorro).</p>
-        </article>
-        <article>
-          <span class="flow-mark">USD 299/mes</span>
-          <h3>Empresa</h3>
-          <p>Hasta 50 usuarios. Incluye ingesta SIEM/EDR por API, exportaciones programadas, soporte prioritario (24 h hábil) y retención de 24 meses. Anual: USD 2.988.</p>
-        </article>
-        <article>
-          <span class="flow-mark">USD 799/mes</span>
-          <h3>Corporativo</h3>
-          <p>Hasta 200 usuarios, varias unidades y acompañamiento de incorporación. Anual: USD 7.990. Precio congelado 12 meses para los primeros 10 clientes de piloto.</p>
-        </article>
+      <div id="plans-list" class="flow-list" aria-live="polite">
+        <p class="small">Cargando planes vigentes...</p>
       </div>
-      <p class="measurement-note"><strong>Compromiso con el cliente:</strong> si el equipo supera los usuarios contratados, no se cobra automáticamente ni se corta el acceso: avisamos y damos 30 días de gracia para elegir el plan adecuado. Los precios anuales equivalen a 10 meses. No hay cargos por incidente, almacenamiento razonable ni por usuario adicional sin acuerdo previo.</p>
+      <p id="plans-message" class="plans-message" role="status"></p>
+      <p id="pricing-note" class="pricing-note">Los importes anuales equivalen a 10 meses. No hay cargos por incidente; si un equipo supera los usuarios contratados se avisa y se dan 30 días de gracia para elegir el plan adecuado. Los cobros reales solo se activan si Stripe está configurado.</p>
     </section>
 
     <section class="limits-section" id="limites" aria-labelledby="limits-title">
       <div class="section-heading">
-        <p class="eyebrow">Lo que esta versión no hace</p>
-        <h2 id="limits-title">Límites claros antes de cualquier piloto real.</h2>
-        <p>La plataforma registra y ordena la revisión. No reemplaza al SIEM/EDR ni decide por ti.</p>
+        <p class="eyebrow">Configuración y límites reales</p>
+        <h2 id="limits-title">Lo que depende de infraestructura externa.</h2>
+        <p>La plataforma funciona con PostgreSQL y Redis; las integraciones opcionales y las garantías de producción dependen de credenciales, certificados e infraestructura que se configuran fuera del repositorio.</p>
       </div>
       <ul class="limits-list">
-        <li>No se conecta automáticamente a cada SIEM/EDR: recibe alertas normalizadas por API con API key.</li>
-        <li>No ejecuta contención ni remediación sobre equipos reales.</li>
-        <li>No ofrece garantía de detección, atribución o cumplimiento normativo.</li>
-        <li>Los cobros con Stripe requieren configurar claves, precio y webhook en producción.</li>
-        <li>No ofrece soporte 24/7; el horario es laboral con tiempos según el plan.</li>
+        <li>El aislamiento real del host requiere el agente en modo LIVE con privilegios de root/administrador; el bloqueo de IP en la API no modifica firewalls por sí solo.</li>
+        <li>Los paquetes firmados/notarizados requieren certificados y claves externas; los artefactos sin firma se publican indicándolo explícitamente.</li>
+        <li>El WORM real requiere S3 con Object Lock y credenciales; el almacenamiento local en solo lectura no es WORM.</li>
+        <li>La captura completa de memoria o imagen de disco requiere herramientas externas y almacenamiento binario; los agentes recopilan artefactos y metadatos y pueden instalar utilidades disponibles.</li>
+        <li>Los colectores UDP/TCP no tienen autenticación de transporte: deben restringirse por red/firewall. SNMPv3 soporta authNoPriv (no authPriv).</li>
+        <li>Stripe, correo transaccional, OIDC, LLM y S3 requieren credenciales y configuración; sin ellas no se cobran pagos, no se envían correos y no se conectan proveedores externos.</li>
+        <li>La detección es determinista y explicable; no garantiza atribución ni sustituye la revisión humana en incidentes críticos.</li>
       </ul>
     </section>
 
     <section class="next-section" id="siguiente" aria-labelledby="next-title">
       <div class="next-content">
-        <h2 id="next-title">Empieza con una revisión, sin compromiso.</h2>
+        <h2 id="next-title">Empieza en la plataforma real.</h2>
         <div>
-          <p>Puedes probar la plataforma con datos de ejemplo y decidir después. Para incorporar alertas reales de tu SIEM/EDR solo necesitas una API key y el formato normalizado.</p>
+          <p>El acceso se gestiona con usuarios de empresa, roles y suscripción. Puedes recorrer el panel con tus propios datos o con los datos de desarrollo opcionales del entorno local.</p>
           <ul>
-            <li>30 días de prueba y precio congelado para los primeros clientes de piloto.</li>
-            <li>Migración asistida de tu primer caso y acompañamiento en la incorporación.</li>
-            <li>Sin cobro automático por exceso de usuarios: siempre eliges antes de pagar más.</li>
-            <li>Exporta tus decisiones en CSV o Excel cuando lo necesites.</li>
+            <li>Prueba de 30 días y catálogo de planes cargado desde la API.</li>
+            <li>Exportación de decisiones en CSV o Excel cuando lo necesites.</li>
+            <li>Documentación operativa y límites en el repositorio.</li>
           </ul>
           <div class="action-row">
             <a class="button-link" href="/login">Iniciar sesión</a>
@@ -204,8 +181,9 @@
   </main>
 
   <footer class="site-footer">
-    <p>Sentinel Ledger · Página local de propuesta en revisión.</p>
+    <p>Sentinel Ledger · Plataforma SecOps multiempresa</p>
     <a href="/login">Iniciar sesión</a>
   </footer>
+  <script src="/static/commercial.js"></script>
 </body>
 </html>

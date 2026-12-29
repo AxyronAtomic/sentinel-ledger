@@ -582,6 +582,7 @@ pub fn app(state: AppState) -> Router {
         .route("/readyz", get(health::readyz))
         .route("/livez", get(health::livez))
         .route("/openapi.json", get(openapi::openapi_json))
+        .route("/api/public/catalog", get(catalog::public_catalog))
         .route("/metrics", get(health::metrics))
         .route("/api/auth/refresh", post(auth::routes::refresh))
         .route("/api/auth/sso/status", get(sso::status))

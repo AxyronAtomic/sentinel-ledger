@@ -1597,6 +1597,26 @@ async fn pages_health_and_prometheus_metrics_are_available() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    let commercial_html = body_text(res).await;
+    assert!(commercial_html.contains("/static/commercial.js"));
+    assert!(!commercial_html.contains("datos sintéticos"));
+    assert!(!commercial_html.contains("propuesta en revisión"));
+    assert!(!commercial_html.contains("No ejecuta contención"));
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/static/commercial.js", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/api/public/catalog", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let public_catalog = json_body(res).await;
+    assert_eq!(public_catalog.as_array().unwrap().len(), 3);
+    assert_eq!(public_catalog[0]["monthly_price_usd"], 99.0);
 
     let res = app
         .clone()

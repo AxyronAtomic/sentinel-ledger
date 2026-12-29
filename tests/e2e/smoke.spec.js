@@ -29,6 +29,12 @@ test('login, búsqueda de incidentes, detalle y portal admin', async ({ page }) 
 
 
 test('portal admin: usuarios activos, CSV, API keys, SCIM y accesibilidad', async ({ page }) => {
+  await page.goto('/comercial');
+  await expect(page.locator('#plans-list article')).toHaveCount(3);
+  await expect(page.locator('#plans-list')).toContainText('Equipo');
+  await expect(page.locator('#plans-list')).toContainText('USD 99');
+  await expect(page.locator('body')).not.toContainText('datos sintéticos');
+  await expect(page.locator('body')).not.toContainText('propuesta en revisión');
   await page.goto('/login');
   await page.fill('#login-email', 'admin@acme.test');
   await page.fill('#login-password', 'DemoPass123!');
@@ -36,6 +42,7 @@ test('portal admin: usuarios activos, CSV, API keys, SCIM y accesibilidad', asyn
   await page.waitForURL('**/');
   await page.goto('/portal');
   await expect(page.locator('#main-content')).toBeVisible();
+  await expect(page.locator('#billing-plans button')).toHaveCount(6);
 
   // Activar/desactivar usuario desde la tabla.
   const analystRow = page.locator('#users-list tr', { hasText: 'analista@acme.test' });
