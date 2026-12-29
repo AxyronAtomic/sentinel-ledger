@@ -79,6 +79,10 @@ pub struct Config {
     pub syslog_udp_listen: Option<String>,
     pub syslog_tcp_listen: Option<String>,
     pub syslog_default_company: Option<String>,
+    pub sflow_listen: Option<String>,
+    pub sflow_default_company: Option<String>,
+    pub snmp_trap_listen: Option<String>,
+    pub snmp_trap_default_company: Option<String>,
 }
 
 impl Config {
@@ -297,6 +301,22 @@ impl Config {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
             syslog_default_company: env::var("SYSLOG_DEFAULT_COMPANY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            sflow_listen: env::var("SFLOW_LISTEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            sflow_default_company: env::var("SFLOW_DEFAULT_COMPANY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            snmp_trap_listen: env::var("SNMP_TRAP_LISTEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            snmp_trap_default_company: env::var("SNMP_TRAP_DEFAULT_COMPANY_ID")
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),

@@ -332,6 +332,24 @@ pub fn app(state: AppState) -> Router {
             axum::routing::delete(secops_syslog::delete_syslog_binding),
         )
         .route(
+            "/api/collectors/sflow/bindings",
+            get(secops_collectors::list_sflow_bindings)
+                .post(secops_collectors::create_sflow_binding),
+        )
+        .route(
+            "/api/collectors/sflow/bindings/:id",
+            axum::routing::delete(secops_collectors::delete_sflow_binding),
+        )
+        .route(
+            "/api/collectors/snmp-traps/bindings",
+            get(secops_collectors::list_snmp_trap_bindings)
+                .post(secops_collectors::create_snmp_trap_binding),
+        )
+        .route(
+            "/api/collectors/snmp-traps/bindings/:id",
+            axum::routing::delete(secops_collectors::delete_snmp_trap_binding),
+        )
+        .route(
             "/api/hardening/remediate",
             post(secops_advanced::remediate_hardening),
         )

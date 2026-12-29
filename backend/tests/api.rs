@@ -59,6 +59,10 @@ fn config_with(database_url: String) -> Config {
         syslog_udp_listen: None,
         syslog_tcp_listen: None,
         syslog_default_company: None,
+        sflow_listen: None,
+        sflow_default_company: None,
+        snmp_trap_listen: None,
+        snmp_trap_default_company: None,
     }
 }
 
@@ -8797,4 +8801,362 @@ fn firewall_classifies_ipv4_ipv6_private_and_loopback() {
     assert!(!is_private("2001:db8::1"));
     assert!(is_loopback_or_private("fd00::1234"));
     assert!(!is_loopback_or_private("198.51.100.9"));
+}
+
+fn sflow_simple_packet() -> Vec<u8> {
+    let mut header = vec![0u8; 14 + 20 + 20];
+    header[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    let ip = &mut header[14..34];
+    ip[0] = 0x45;
+    ip[9] = 6;
+    ip[12..16].copy_from_slice(&[10, 20, 30, 1]);
+    ip[16..20].copy_from_slice(&[10, 20, 30, 2]);
+    let tcp = &mut header[34..54];
+    tcp[0..2].copy_from_slice(&40000u16.to_be_bytes());
+    tcp[2..4].copy_from_slice(&443u16.to_be_bytes());
+    tcp[13] = 0x18;
+    let mut record = Vec::new();
+    record.extend(1u32.to_be_bytes()); // ethernet
+    record.extend(74u32.to_be_bytes());
+    record.extend(4u32.to_be_bytes());
+    record.extend((header.len() as u32).to_be_bytes());
+    record.extend(&header);
+    let mut sample = Vec::new();
+    sample.extend(1u32.to_be_bytes());
+    sample.extend(0u32.to_be_bytes());
+    sample.extend(1000u32.to_be_bytes());
+    sample.extend(10u32.to_be_bytes());
+    sample.extend(0u32.to_be_bytes());
+    sample.extend(1u32.to_be_bytes());
+    sample.extend(2u32.to_be_bytes());
+    sample.extend(1u32.to_be_bytes());
+    sample.extend(1u32.to_be_bytes()); // raw header record
+    sample.extend((record.len() as u32).to_be_bytes());
+    sample.extend(record);
+    let mut packet = Vec::new();
+    packet.extend(5u32.to_be_bytes());
+    packet.extend(1u32.to_be_bytes());
+    packet.extend([127, 0, 0, 1]);
+    packet.extend(0u32.to_be_bytes());
+    packet.extend(1u32.to_be_bytes());
+    packet.extend(100u32.to_be_bytes());
+    packet.extend(1u32.to_be_bytes());
+    packet.extend(1u32.to_be_bytes()); // flow sample
+    packet.extend((sample.len() as u32).to_be_bytes());
+    packet.extend(sample);
+    packet
+}
+
+fn snmp_v2c_trap_packet() -> Vec<u8> {
+    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag, content.len() as u8];
+        out.extend_from_slice(content);
+        out
+    }
+    fn oid(parts: &[u64]) -> Vec<u8> {
+        let mut content = vec![(parts[0] * 40 + parts[1]) as u8];
+        for &component in parts.iter().skip(2) {
+            let mut chunks = vec![(component & 0x7f) as u8];
+            let mut value = component >> 7;
+            while value > 0 {
+                chunks.push(((value & 0x7f) as u8) | 0x80);
+                value >>= 7;
+            }
+            chunks.reverse();
+            content.extend(chunks);
+        }
+        tlv(0x06, &content)
+    }
+    let mut entry = oid(&[1, 3, 6, 1, 2, 1, 1, 5, 0]);
+    entry.extend(tlv(0x04, b"edge-trap"));
+    let var_list = tlv(0x30, &tlv(0x30, &entry));
+    let mut pdu = vec![0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00];
+    pdu.extend(var_list);
+    let mut message = vec![0x02, 0x01, 0x01];
+    message.extend(tlv(0x04, b"public"));
+    message.extend(tlv(0xA7, &pdu));
+    tlv(0x30, &message)
+}
+
+#[tokio::test]
+async fn collectors_snmpv3_sflow_and_snmp_traps_are_tenant_bound() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state.clone());
+
+    // SNMPv3 target creation: credentials hidden, authPriv rejected, short password rejected.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/snmp",
+            Some(json!({
+                "name": "Switch v3",
+                "host": "127.0.0.1",
+                "port": 1161,
+                "version": "3",
+                "security_username": "monitor",
+                "security_level": "authNoPriv",
+                "auth_protocol": "SHA1",
+                "auth_password": "supersecret1",
+                "interval_seconds": 60
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created = json_body(res).await;
+    assert_eq!(created["version"], "3");
+    assert_eq!(created["security_username"], "monitor");
+    assert_eq!(created["security_level"], "authNoPriv");
+    assert_eq!(created["auth_protocol"], "SHA1");
+    assert_eq!(created["community_set"], false);
+    assert_eq!(created["credentials_set"], true);
+    assert!(created.get("auth_password").is_none());
+    assert!(created.get("auth_password_enc").is_none());
+    let v3_id = created["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/snmp",
+            Some(json!({
+                "name": "Priv no soportado",
+                "host": "127.0.0.1",
+                "port": 1162,
+                "version": "3",
+                "security_username": "monitor",
+                "security_level": "authPriv",
+                "auth_password": "supersecret1"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/snmp",
+            Some(json!({
+                "name": "Password corta",
+                "host": "127.0.0.1",
+                "port": 1163,
+                "version": "3",
+                "security_username": "monitor",
+                "auth_password": "corta"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/collectors/snmp", None))
+        .await
+        .unwrap();
+    let list = json_body(res).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["security_username"], "monitor");
+    assert!(list[0].get("auth_password_enc").is_none());
+    assert!(list[0].get("community_enc").is_none());
+
+    // sFlow: fail-closed without binding, then ingest with binding.
+    let sflow_packet = sflow_simple_packet();
+    let processed = backend::handlers::secops_collectors::process_sflow_datagram(
+        &state,
+        "127.0.0.1".parse().unwrap(),
+        &sflow_packet,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        processed, 0,
+        "sFlow without tenant binding must be discarded"
+    );
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/collectors/sflow/bindings",
+            Some(json!({"name": "Switch sFlow", "exporter_ip": "127.0.0.1"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/sflow/bindings",
+            Some(json!({"name": "Switch sFlow", "exporter_ip": "127.0.0.1"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let sflow_binding_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let processed = backend::handlers::secops_collectors::process_sflow_datagram(
+        &state,
+        "127.0.0.1".parse().unwrap(),
+        &sflow_packet,
+    )
+    .await
+    .unwrap();
+    assert_eq!(processed, 1);
+    let processed = backend::handlers::secops_collectors::process_sflow_datagram(
+        &state,
+        "127.0.0.2".parse().unwrap(),
+        &sflow_packet,
+    )
+    .await
+    .unwrap();
+    assert_eq!(processed, 0, "unbound exporter IP must be discarded");
+
+    // Cross-tenant duplicate exporter binding fails closed.
+    sqlx::query(
+        "INSERT INTO collector_bindings (id, company_id, kind, name, exporter_ip)
+         VALUES ('BDG-CROSS-1', 'GLOBAL-002', 'sflow', 'Cross', '127.0.0.1')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let processed = backend::handlers::secops_collectors::process_sflow_datagram(
+        &state,
+        "127.0.0.1".parse().unwrap(),
+        &sflow_packet,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        processed, 0,
+        "ambiguous tenant binding must discard datagram"
+    );
+    sqlx::query("DELETE FROM collector_bindings WHERE id = 'BDG-CROSS-1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/metrics/samples?source=sflow", None))
+        .await
+        .unwrap();
+    let samples = json_body(res).await;
+    assert!(samples.as_array().unwrap().iter().any(|sample| {
+        sample["metric_name"] == "sflow_bytes"
+            && sample["labels"]["src_ip"] == "10.20.30.1"
+            && sample["labels"]["dst_port"] == 443
+    }));
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/discovery/assets", None))
+        .await
+        .unwrap();
+    assert!(json_body(res)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["ip"] == "10.20.30.1" && item["source"] == "sflow"));
+
+    // SNMP traps: fail-closed without binding, then ingest with binding.
+    let trap_packet = snmp_v2c_trap_packet();
+    let processed = backend::handlers::secops_collectors::process_snmp_trap_datagram(
+        &state,
+        "127.0.0.1".parse().unwrap(),
+        &trap_packet,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        processed, 0,
+        "SNMP trap without tenant binding must be discarded"
+    );
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/collectors/snmp-traps/bindings",
+            Some(json!({"name": "Trap receiver", "exporter_ip": "127.0.0.1"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let trap_binding_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let processed = backend::handlers::secops_collectors::process_snmp_trap_datagram(
+        &state,
+        "127.0.0.1".parse().unwrap(),
+        &trap_packet,
+    )
+    .await
+    .unwrap();
+    assert_eq!(processed, 1);
+    let trap_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM telemetry_events
+         WHERE company_id = 'ACME-001' AND event_type = 'snmp_trap'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(trap_events, 1);
+    let trap_raw: Value = sqlx::query_scalar(
+        "SELECT raw FROM telemetry_events
+         WHERE company_id = 'ACME-001' AND event_type = 'snmp_trap' LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(trap_raw["collector"], "snmp_trap");
+    assert_eq!(trap_raw["version"], "v2c");
+    assert!(trap_raw["summary"].as_str().unwrap().contains("edge-trap"));
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/collectors/status", None))
+        .await
+        .unwrap();
+    let status = json_body(res).await;
+    assert_eq!(status["sflow_bindings"], 1);
+    assert_eq!(status["snmp_trap_bindings"], 1);
+    assert_eq!(status["sflow_samples_24h"].as_i64().unwrap(), 2);
+    assert_eq!(status["snmp_traps_24h"], 1);
+    assert_eq!(status["sflow_listener"], false);
+    assert_eq!(status["snmp_trap_listener"], false);
+
+    let res = app
+        .clone()
+        .oneshot(global_viewer("GET", "/api/collectors/sflow/bindings", None))
+        .await
+        .unwrap();
+    assert!(json_body(res).await.as_array().unwrap().is_empty());
+
+    for (uri, id) in [
+        (
+            format!("/api/collectors/sflow/bindings/{sflow_binding_id}"),
+            "sflow",
+        ),
+        (
+            format!("/api/collectors/snmp-traps/bindings/{trap_binding_id}"),
+            "trap",
+        ),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(acme_admin("DELETE", &uri, None))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "delete {id}");
+    }
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "DELETE",
+            &format!("/api/collectors/snmp/{v3_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 }

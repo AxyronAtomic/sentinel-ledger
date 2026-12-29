@@ -550,6 +550,42 @@ pub async fn openapi_json() -> Json<Value> {
         true,
     );
     add(
+        "/api/collectors/sflow/bindings",
+        "get",
+        "Listar bindings sFlow",
+        true,
+    );
+    add(
+        "/api/collectors/sflow/bindings",
+        "post",
+        "Crear binding sFlow por IP exportadora",
+        true,
+    );
+    add(
+        "/api/collectors/sflow/bindings/:id",
+        "delete",
+        "Eliminar binding sFlow",
+        true,
+    );
+    add(
+        "/api/collectors/snmp-traps/bindings",
+        "get",
+        "Listar bindings de SNMP traps",
+        true,
+    );
+    add(
+        "/api/collectors/snmp-traps/bindings",
+        "post",
+        "Crear binding de SNMP traps por IP exportadora",
+        true,
+    );
+    add(
+        "/api/collectors/snmp-traps/bindings/:id",
+        "delete",
+        "Eliminar binding de SNMP traps",
+        true,
+    );
+    add(
         "/api/forensics/:id/custody/verify",
         "get",
         "Verificar cadena de custodia forense",
