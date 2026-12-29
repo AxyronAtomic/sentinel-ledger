@@ -1927,6 +1927,7 @@ function addPlaybookStepRow(action, args, retries, when) {
   header.className = 'actions';
   const select = document.createElement('select');
   select.setAttribute('data-step-action', '');
+  select.setAttribute('aria-label', 'Acción del paso');
   PLAYBOOK_ACTIONS.forEach(function (option) {
     const item = document.createElement('option');
     item.value = option;
@@ -2457,6 +2458,8 @@ async function loadSocPlaybookRuns() {
               actions += (actions ? ' ' : '') +
                 '<button type="button" class="secondary" data-cancel-run="' + auth.escapeHtml(run.id) + '">Cancelar</button>';
             }
+          } else if (['running', 'approving'].indexOf(run.status) >= 0 && canSocWrite()) {
+            actions = '<button type="button" class="secondary" data-cancel-run="' + auth.escapeHtml(run.id) + '">Cancelar solicitud</button>';
           }
           const rollbackSummary = (run.rollback_results || []).map(function (item) {
             return (item.rollback_action || item.action) + ': ' + item.status;
@@ -2464,7 +2467,7 @@ async function loadSocPlaybookRuns() {
           if (rollbackSummary) {
             actions += (actions ? ' ' : '') + '<span class="small">Rollback: ' + auth.escapeHtml(rollbackSummary) + '</span>';
           }
-          if (canSocApprove() && ['completed', 'failed', 'rejected'].indexOf(run.status) >= 0) {
+          if (canSocApprove() && ['completed', 'failed', 'rejected', 'cancelled'].indexOf(run.status) >= 0) {
             actions += (actions ? ' ' : '') +
               '<button type="button" class="secondary" data-rollback-run="' + auth.escapeHtml(run.id) + '">Revertir acciones</button>';
           }
