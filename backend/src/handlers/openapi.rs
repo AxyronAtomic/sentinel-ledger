@@ -78,6 +78,12 @@ pub async fn openapi_json() -> Json<Value> {
         "Cambiar rol o rol personalizado",
         true,
     );
+    add(
+        "/api/users/:id/active",
+        "patch",
+        "Activar o desactivar usuario",
+        true,
+    );
     add("/api/users/invitations", "get", "Listar invitaciones", true);
     add("/api/users/invitations", "post", "Crear invitación", true);
     add(

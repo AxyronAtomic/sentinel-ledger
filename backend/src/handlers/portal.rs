@@ -29,7 +29,7 @@ pub async fn build_customer_portal(
             .await?
             .ok_or_else(|| AppError::forbidden("empresa no encontrada"))?;
     let user = sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, created_at FROM users WHERE id = $1",
+        "SELECT id, company_id, name, role, email, custom_role_id, is_active, created_at FROM users WHERE id = $1",
     )
     .bind(&tenant.user_id)
     .fetch_optional(pool)
@@ -84,7 +84,7 @@ pub async fn get_context(
             .await?
             .ok_or_else(|| AppError::forbidden("empresa no encontrada"))?;
     let user = sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, created_at FROM users WHERE id = $1",
+        "SELECT id, company_id, name, role, email, custom_role_id, is_active, created_at FROM users WHERE id = $1",
     )
     .bind(&tenant.user_id)
     .fetch_optional(&state.pool)

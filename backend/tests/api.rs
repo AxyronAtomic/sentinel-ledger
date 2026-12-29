@@ -9560,3 +9560,237 @@ async fn soar_cooperative_cancel_and_user_actions_with_rollback_work() {
         .unwrap();
     assert!(!tags.iter().any(|tag| tag == "user_action_done"));
 }
+
+#[tokio::test]
+async fn user_activation_audit_csv_scim_and_api_key_controls_work() {
+    let state = test_state().await;
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/users", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let users = json_body(res).await;
+    let analyst = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["email"] == "analista@acme.test")
+        .unwrap();
+    assert_eq!(analyst["is_active"], true);
+
+    // No administrador no puede desactivar usuarios.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "PATCH",
+            "/api/users/USR-ACME-APPROVER/active",
+            Some(json!({"active": false})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Un administrador no puede desactivarse a sí mismo.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "PATCH",
+            "/api/users/USR-ACME-ADMIN/active",
+            Some(json!({"active": false})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "PATCH",
+            "/api/users/USR-ACME-ANALYST/active",
+            Some(json!({"active": false})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let updated = json_body(res).await;
+    assert_eq!(updated["is_active"], false);
+
+    let res = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/auth/login",
+            &[],
+            Some(json!({"email": "analista@acme.test", "password": "DemoPass123!"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "PATCH",
+            "/api/users/USR-ACME-ANALYST/active",
+            Some(json!({"active": true})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["is_active"], true);
+    let res = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/auth/login",
+            &[],
+            Some(json!({"email": "analista@acme.test", "password": "DemoPass123!"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Exportación CSV de auditoría incluye los eventos de activación.
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/audit-logs/export.csv", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("text/csv"));
+    let csv = body_text(res).await;
+    assert!(csv.contains("user.deactivated"));
+    assert!(csv.contains("user.activated"));
+
+    // Tokens SCIM: crear, usar, listar sin exponer token, revocar y verificar rechazo.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/scim/tokens",
+            Some(json!({"name": "No admin"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/scim/tokens",
+            Some(json!({"name": "Okta E2E"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let scim_created = json_body(res).await;
+    let scim_id = scim_created["id"].as_str().unwrap().to_string();
+    let scim_token = scim_created["token"].as_str().unwrap().to_string();
+    assert!(scim_token.starts_with("scim_"));
+
+    let res = send_with_headers(
+        &app,
+        "GET",
+        "/scim/v2/Users",
+        vec![("authorization", format!("Bearer {scim_token}"))],
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/scim/tokens", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let tokens = json_body(res).await;
+    let listed = tokens
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == scim_id.as_str())
+        .unwrap();
+    assert!(listed.get("token").is_none());
+    assert!(listed.get("token_hash").is_none());
+    assert!(listed["revoked_at"].is_null());
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "DELETE",
+            &format!("/api/scim/tokens/{scim_id}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send_with_headers(
+        &app,
+        "GET",
+        "/scim/v2/Users",
+        vec![("authorization", format!("Bearer {scim_token}"))],
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Claves API personales: crear con scopes, listar sin exponer hash, revocar.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/keys",
+            Some(json!({
+                "name": "UI E2E",
+                "scopes": ["incidents.write"],
+                "expires_in_days": 30
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let key_created = json_body(res).await;
+    let key_id = key_created["id"].as_str().unwrap().to_string();
+    assert!(key_created["key"].as_str().unwrap().starts_with("sl_"));
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/keys", None))
+        .await
+        .unwrap();
+    let keys = json_body(res).await;
+    let listed_key = keys
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|key| key["id"] == key_id.as_str())
+        .unwrap();
+    assert_eq!(listed_key["scopes"], json!(["incidents.write"]));
+    assert!(listed_key.get("key").is_none());
+    assert!(listed_key.get("key_hash").is_none());
+    let res = app
+        .clone()
+        .oneshot(acme_admin("DELETE", &format!("/api/keys/{key_id}"), None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/audit-logs", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let audit = body_text(res).await;
+    assert!(audit.contains("scim.token_created"));
+    assert!(audit.contains("scim.token_revoked"));
+}

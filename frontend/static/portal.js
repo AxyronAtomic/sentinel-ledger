@@ -56,6 +56,8 @@ async function init() {
       : '<p>El estado comercial no permite entrar. No se modificaron permisos operativos.</p>';
     setupSecurity();
     setupSocPermissions();
+    setupApiKeysForm();
+    setupAuditExport();
     await loadSocPanel();
     const canManage = hasPermission('company.manage');
     if (canManage) {
@@ -65,10 +67,12 @@ async function init() {
       setupAdminForms();
       setupGapForms();
       setupSecurityAdminForms();
+      setupScimTokenForm();
       await Promise.allSettled([
         loadUsers(),
         loadInvitations(),
         loadCustomRoles(),
+        loadScimTokens(),
         loadExportSchedules(),
         loadWebhooks(),
         loadAiSettings(),
@@ -83,7 +87,7 @@ async function init() {
       const aiSettingsCard = document.getElementById('ai-settings-card');
       if (aiSettingsCard) aiSettingsCard.hidden = true;
     }
-    const commonLoads = [loadAiPricing(), loadAiUsage(), loadAnalytics()];
+    const commonLoads = [loadAiPricing(), loadAiUsage(), loadAnalytics(), loadApiKeys()];
     if (canAuditRead()) commonLoads.push(loadAudit());
     await Promise.allSettled(commonLoads);
   } catch (error) {
@@ -222,7 +226,7 @@ async function loadUsers() {
   const users = await usersRes.json();
   const customRoles = rolesRes.ok ? await rolesRes.json() : [];
   const roles = ['lector', 'analista', 'aprobador', 'administrador'];
-  target.innerHTML = '<table><thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Acción</th></tr></thead><tbody>' +
+  target.innerHTML = '<table aria-label="Usuarios de la empresa"><thead><tr><th scope="col">Nombre</th><th scope="col">Correo</th><th scope="col">Rol</th><th scope="col">Estado</th><th scope="col">Acciones</th></tr></thead><tbody>' +
     users.map(function (user) {
       let options = roles.map(function (role) {
         return '<option value="' + role + '"' + (user.role === role && !user.custom_role_id ? ' selected' : '') + '>' + role + '</option>';
@@ -233,33 +237,58 @@ async function loadUsers() {
         return '<option value="' + auth.escapeHtml(value) + '"' + selected + '>' +
           auth.escapeHtml(role.name) + ' (personalizado)</option>';
       }).join('');
+      const active = user.is_active !== false;
+      const self = currentUser && currentUser.id === user.id;
+      const toggleLabel = active ? 'Desactivar' : 'Activar';
+      const toggleClass = active ? 'danger' : 'secondary';
+      const toggleDisabled = self && active ? ' disabled' : '';
       return '<tr><td>' + auth.escapeHtml(user.name) + '</td><td>' + auth.escapeHtml(user.email) + '</td>' +
-        '<td><select data-user-role="' + auth.escapeHtml(user.id) + '">' + options + '</select></td>' +
-        '<td><button type="button" data-save-role="' + auth.escapeHtml(user.id) + '">Guardar</button></td></tr>';
+        '<td><select aria-label="Rol de ' + auth.escapeHtml(user.name) + '" data-user-role="' + auth.escapeHtml(user.id) + '">' + options + '</select></td>' +
+        '<td>' + (active ? 'activo' : 'inactivo') + '</td>' +
+        '<td><button type="button" data-save-role="' + auth.escapeHtml(user.id) + '" aria-label="Guardar rol de ' + auth.escapeHtml(user.name) + '">Guardar</button> ' +
+        '<button type="button" class="' + toggleClass + '" data-toggle-user-active="' + auth.escapeHtml(user.id) + '" data-next-active="' + (active ? 'false' : 'true') + '"' + toggleDisabled +
+        ' aria-label="' + toggleLabel + ' a ' + auth.escapeHtml(user.name) + '">' + toggleLabel + '</button></td></tr>';
     }).join('') + '</tbody></table><p id="users-message" class="small" role="status"></p>';
   target.onclick = async function (event) {
-    const button = event.target.closest('[data-save-role]');
-    if (!button) return;
-    const userId = button.getAttribute('data-save-role');
-    const select = target.querySelector('[data-user-role="' + userId + '"]');
+    const saveButton = event.target.closest('[data-save-role]');
+    const toggleButton = event.target.closest('[data-toggle-user-active]');
+    if (!saveButton && !toggleButton) return;
     const message = document.getElementById('users-message');
-    const value = select.value;
-    const payload = value.indexOf('custom:') === 0
-      ? { custom_role_id: value.slice(7) }
-      : { role: value };
+    const button = saveButton || toggleButton;
     button.disabled = true;
     try {
-      const res = await auth.authFetch('/api/users/' + encodeURIComponent(userId) + '/role', {
-        method: 'PATCH',
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo actualizar el rol.'));
-      message.textContent = 'Rol actualizado.';
-      message.className = 'success';
+      if (saveButton) {
+        const userId = saveButton.getAttribute('data-save-role');
+        const select = target.querySelector('[data-user-role="' + userId + '"]');
+        const value = select.value;
+        const payload = value.indexOf('custom:') === 0
+          ? { custom_role_id: value.slice(7) }
+          : { role: value };
+        const res = await auth.authFetch('/api/users/' + encodeURIComponent(userId) + '/role', {
+          method: 'PATCH',
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo actualizar el rol.'));
+        message.textContent = 'Rol actualizado.';
+        message.className = 'success';
+      } else {
+        const userId = toggleButton.getAttribute('data-toggle-user-active');
+        const active = toggleButton.getAttribute('data-next-active') === 'true';
+        const res = await auth.authFetch('/api/users/' + encodeURIComponent(userId) + '/active', {
+          method: 'PATCH',
+          body: JSON.stringify({ active: active })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo cambiar el estado del usuario.'));
+        await loadUsers();
+        const refreshedMessage = document.getElementById('users-message');
+        refreshedMessage.textContent = active ? 'Usuario activado.' : 'Usuario desactivado y sesiones revocadas.';
+        refreshedMessage.className = 'success';
+      }
       await loadAudit();
     } catch (error) {
-      message.textContent = error.message || 'No se pudo actualizar el rol.';
-      message.className = 'error';
+      const currentMessage = document.getElementById('users-message') || message;
+      currentMessage.textContent = error.message || 'No se pudo actualizar el usuario.';
+      currentMessage.className = 'error';
     } finally {
       button.disabled = false;
     }
@@ -278,7 +307,7 @@ async function loadCustomRoles() {
     target.innerHTML = '<p class="empty">Sin roles personalizados.</p>';
     return;
   }
-  target.innerHTML = '<table><thead><tr><th>Nombre</th><th>Rol base</th><th>Permisos</th><th>Acción</th></tr></thead><tbody>' +
+  target.innerHTML = '<table><thead><tr><th scope="col">Nombre</th><th scope="col">Rol base</th><th scope="col">Permisos</th><th scope="col">Acción</th></tr></thead><tbody>' +
     roles.map(function (role) {
       return '<tr><td>' + auth.escapeHtml(role.name) + '</td><td>' + auth.escapeHtml(role.base_role) + '</td><td>' +
         auth.escapeHtml((role.permissions || []).join(', ')) + '</td><td>' +
@@ -314,7 +343,7 @@ async function loadInvitations() {
     target.innerHTML = '<p class="empty">Sin invitaciones.</p>';
     return;
   }
-  target.innerHTML = '<table><thead><tr><th>Email</th><th>Rol</th><th>Estado</th><th>Vence</th><th>Acción</th></tr></thead><tbody>' +
+  target.innerHTML = '<table><thead><tr><th scope="col">Email</th><th scope="col">Rol</th><th scope="col">Estado</th><th scope="col">Vence</th><th scope="col">Acción</th></tr></thead><tbody>' +
     invitations.map(function (invitation) {
       const status = invitation.accepted_at ? 'aceptada' : (invitation.revoked_at ? 'revocada' : 'pendiente');
       const action = status === 'pendiente'
@@ -351,7 +380,7 @@ async function loadExportSchedules() {
     target.innerHTML = '<p class="empty">Sin exportaciones programadas.</p>';
     return;
   }
-  target.innerHTML = '<table><thead><tr><th>ID</th><th>Formato</th><th>Frecuencia</th><th>Próxima</th><th>Última</th><th>Acciones</th></tr></thead><tbody>' +
+  target.innerHTML = '<table><thead><tr><th scope="col">ID</th><th scope="col">Formato</th><th scope="col">Frecuencia</th><th scope="col">Próxima</th><th scope="col">Última</th><th scope="col">Acciones</th></tr></thead><tbody>' +
     schedules.map(function (schedule) {
       const id = auth.escapeHtml(schedule.id);
       return '<tr><td>' + id + '</td><td>' + auth.escapeHtml(schedule.format) + '</td><td>' +
@@ -419,7 +448,7 @@ async function loadWebhooks() {
     target.innerHTML = '<p class="empty">Sin webhooks.</p>';
     return;
   }
-  target.innerHTML = '<table><thead><tr><th>URL</th><th>Eventos</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>' +
+  target.innerHTML = '<table><thead><tr><th scope="col">URL</th><th scope="col">Eventos</th><th scope="col">Estado</th><th scope="col">Acciones</th></tr></thead><tbody>' +
     endpoints.map(function (endpoint) {
       return '<tr><td>' + auth.escapeHtml(endpoint.url) + '</td><td>' +
         auth.escapeHtml((endpoint.events || []).join(', ') || 'todos') + '</td><td>' +
@@ -450,6 +479,201 @@ async function loadWebhooks() {
   };
 }
 
+async function loadScimTokens() {
+  if (!hasPermission('company.manage')) return;
+  const target = document.getElementById('scim-tokens-list');
+  if (!target) return;
+  setLoading(target, 'Cargando tokens SCIM...');
+  try {
+    const response = await auth.authFetch('/api/scim/tokens');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudieron cargar los tokens SCIM.'));
+    const tokens = await response.json();
+    target.innerHTML = tokens.length
+      ? '<table aria-label="Tokens SCIM"><thead><tr><th scope="col">Nombre</th><th scope="col">Creado</th><th scope="col">Estado</th><th scope="col">Acción</th></tr></thead><tbody>' +
+        tokens.map(function (item) {
+          const active = !item.revoked_at;
+          const action = active
+            ? '<button type="button" class="danger" data-revoke-scim-token="' + auth.escapeHtml(item.id) + '" aria-label="Revocar token SCIM ' + auth.escapeHtml(item.name) + '">Revocar</button>'
+            : '<span class="small">revocado ' + auth.escapeHtml(auth.formatDate(item.revoked_at)) + '</span>';
+          return '<tr><td>' + auth.escapeHtml(item.name) + '</td><td>' + auth.escapeHtml(auth.formatDate(item.created_at)) +
+            '</td><td>' + (active ? 'activo' : 'revocado') + '</td><td>' + action + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin tokens SCIM.</p>';
+    target.onclick = async function (event) {
+      const button = event.target.closest('[data-revoke-scim-token]');
+      if (!button) return;
+      const message = document.getElementById('scim-token-message');
+      button.disabled = true;
+      try {
+        const res = await auth.authFetch('/api/scim/tokens/' + encodeURIComponent(button.getAttribute('data-revoke-scim-token')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo revocar el token SCIM.'));
+        message.textContent = 'Token SCIM revocado.';
+        message.className = 'success';
+        await loadScimTokens();
+        await loadAudit();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo revocar el token SCIM.';
+        message.className = 'error';
+      } finally {
+        button.disabled = false;
+      }
+    };
+  } catch (error) {
+    showLoadError(target, error, 'No se pudieron cargar los tokens SCIM.');
+  }
+}
+
+function setupScimTokenForm() {
+  const form = document.getElementById('scim-token-form');
+  if (!form) return;
+  form.onsubmit = async function (event) {
+    event.preventDefault();
+    const message = document.getElementById('scim-token-message');
+    const button = document.getElementById('scim-token-submit');
+    const name = document.getElementById('scim-token-name').value.trim();
+    message.textContent = '';
+    message.className = 'small';
+    button.disabled = true;
+    try {
+      const response = await auth.authFetch('/api/scim/tokens', {
+        method: 'POST',
+        body: JSON.stringify({ name: name })
+      });
+      if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo crear el token SCIM.'));
+      const created = await response.json();
+      message.textContent = 'Token SCIM creado (se muestra solo una vez): ' + created.token;
+      message.className = 'success';
+      form.reset();
+      await loadScimTokens();
+      await loadAudit();
+    } catch (error) {
+      message.textContent = error.message || 'No se pudo crear el token SCIM.';
+      message.className = 'error';
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+async function loadApiKeys() {
+  const section = document.getElementById('api-keys-section');
+  const target = document.getElementById('api-keys-list');
+  if (!section || !target) return;
+  section.hidden = false;
+  setLoading(target, 'Cargando claves API...');
+  try {
+    const response = await auth.authFetch('/api/keys');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudieron cargar las claves API.'));
+    const keys = await response.json();
+    target.innerHTML = keys.length
+      ? '<table aria-label="Claves API personales"><thead><tr><th scope="col">Nombre</th><th scope="col">Prefijo</th><th scope="col">Scopes</th><th scope="col">Creada</th><th scope="col">Expira</th><th scope="col">Último uso</th><th scope="col">Acción</th></tr></thead><tbody>' +
+        keys.map(function (key) {
+          const scopes = (key.scopes || []).length ? key.scopes.join(', ') : 'permisos del usuario';
+          return '<tr><td>' + auth.escapeHtml(key.name) + '</td><td><code>' + auth.escapeHtml(key.key_prefix) +
+            '…</code></td><td>' + auth.escapeHtml(scopes) + '</td><td>' + auth.escapeHtml(auth.formatDate(key.created_at)) +
+            '</td><td>' + auth.escapeHtml(key.expires_at ? auth.formatDate(key.expires_at) : 'sin expiración') +
+            '</td><td>' + auth.escapeHtml(key.last_used_at ? auth.formatDate(key.last_used_at) : 'nunca') +
+            '</td><td><button type="button" class="danger" data-revoke-api-key="' + auth.escapeHtml(key.id) +
+            '" aria-label="Revocar clave API ' + auth.escapeHtml(key.name) + '">Revocar</button></td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin claves API activas.</p>';
+    target.onclick = async function (event) {
+      const button = event.target.closest('[data-revoke-api-key]');
+      if (!button) return;
+      const message = document.getElementById('api-key-message');
+      button.disabled = true;
+      try {
+        const res = await auth.authFetch('/api/keys/' + encodeURIComponent(button.getAttribute('data-revoke-api-key')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo revocar la clave API.'));
+        message.textContent = 'Clave API revocada.';
+        message.className = 'success';
+        await loadApiKeys();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo revocar la clave API.';
+        message.className = 'error';
+      } finally {
+        button.disabled = false;
+      }
+    };
+  } catch (error) {
+    showLoadError(target, error, 'No se pudieron cargar las claves API.');
+  }
+}
+
+function setupApiKeysForm() {
+  const form = document.getElementById('api-key-form');
+  if (!form) return;
+  form.querySelectorAll('input[name="api-key-scope"]').forEach(function (input) {
+    if (!hasPermission(input.value)) {
+      input.disabled = true;
+      input.title = 'Tu usuario no tiene este permiso';
+    }
+  });
+  form.onsubmit = async function (event) {
+    event.preventDefault();
+    const message = document.getElementById('api-key-message');
+    const button = document.getElementById('api-key-submit');
+    const name = document.getElementById('api-key-name').value.trim();
+    const scopes = Array.from(form.querySelectorAll('input[name="api-key-scope"]:checked'))
+      .filter(function (input) { return !input.disabled; })
+      .map(function (input) { return input.value; });
+    const expiresValue = document.getElementById('api-key-expires').value.trim();
+    const payload = { name: name, scopes: scopes };
+    if (expiresValue) payload.expires_in_days = parseInt(expiresValue, 10);
+    message.textContent = '';
+    message.className = 'small';
+    button.disabled = true;
+    try {
+      const response = await auth.authFetch('/api/keys', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo crear la clave API.'));
+      const created = await response.json();
+      message.textContent = 'Clave API creada (se muestra solo una vez): ' + created.key;
+      message.className = 'success';
+      form.reset();
+      setupApiKeysForm();
+      await loadApiKeys();
+    } catch (error) {
+      message.textContent = error.message || 'No se pudo crear la clave API.';
+      message.className = 'error';
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+function setupAuditExport() {
+  const button = document.getElementById('audit-export-csv');
+  if (!button) return;
+  button.onclick = async function () {
+    const message = document.getElementById('audit-export-message');
+    if (!canAuditRead()) return;
+    message.textContent = '';
+    message.className = 'small';
+    button.disabled = true;
+    try {
+      const response = await auth.authFetch('/api/audit-logs/export.csv');
+      if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo exportar la auditoría.'));
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'sentinel-ledger-audit.csv';
+      link.click();
+      URL.revokeObjectURL(url);
+      message.textContent = 'Auditoría exportada (CSV).';
+      message.className = 'success';
+    } catch (error) {
+      message.textContent = error.message || 'No se pudo exportar la auditoría.';
+      message.className = 'error';
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
 async function loadAudit() {
   if (!canAuditRead()) return;
   const section = document.getElementById('audit-section');
@@ -462,7 +686,7 @@ async function loadAudit() {
     if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo cargar la auditoría.'));
     const logs = await response.json();
     target.innerHTML = logs.length
-      ? '<table><thead><tr><th>Acción</th><th>Actor</th><th>Objetivo</th><th>Fecha</th></tr></thead><tbody>' +
+      ? '<table aria-label="Auditoría reciente"><thead><tr><th scope="col">Acción</th><th scope="col">Actor</th><th scope="col">Objetivo</th><th scope="col">Fecha</th></tr></thead><tbody>' +
         logs.map(function (log) {
           return '<tr><td>' + auth.escapeHtml(log.action) + '</td><td>' + auth.escapeHtml(log.actor_id || 'sistema') + '</td><td>' +
             auth.escapeHtml(log.target_type + ' ' + log.target_id) + '</td><td>' +
@@ -513,7 +737,7 @@ async function loadJobs() {
       '<p><strong>Por tipo:</strong> ' + auth.escapeHtml(byType) + '</p>' +
       '<h4>Fallos recientes (últimos 10)</h4>' +
       (failures.length
-        ? '<table><thead><tr><th>ID</th><th>Tipo</th><th>Intentos</th><th>Último error</th><th>Fecha</th><th>Acción</th></tr></thead><tbody>' +
+        ? '<table><thead><tr><th scope="col">ID</th><th scope="col">Tipo</th><th scope="col">Intentos</th><th scope="col">Último error</th><th scope="col">Fecha</th><th scope="col">Acción</th></tr></thead><tbody>' +
           failures.map(function (job) {
             return '<tr><td>' + auth.escapeHtml(job.id) + '</td><td>' + auth.escapeHtml(job.job_type) +
               '</td><td>' + auth.escapeHtml(job.attempts) + '</td><td>' + auth.escapeHtml(job.last_error || '') +
@@ -523,7 +747,7 @@ async function loadJobs() {
           }).join('') + '</tbody></table>'
         : '<p class="empty">Sin fallos recientes.</p>');
     listTarget.innerHTML = jobs.length
-      ? '<table><thead><tr><th>ID</th><th>Tipo</th><th>Estado</th><th>Intentos</th><th>Programado</th><th>Último error</th><th>Acción</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th scope="col">ID</th><th scope="col">Tipo</th><th scope="col">Estado</th><th scope="col">Intentos</th><th scope="col">Programado</th><th scope="col">Último error</th><th scope="col">Acción</th></tr></thead><tbody>' +
         jobs.map(function (job) {
           const action = job.status === 'failed'
             ? '<button type="button" class="secondary" data-retry-job="' + auth.escapeHtml(job.id) + '">Reintentar</button>'
@@ -802,7 +1026,7 @@ async function loadReports() {
     target.innerHTML = '<p class="empty">Sin reportes programados.</p>';
     return;
   }
-  target.innerHTML = '<table><thead><tr><th>Frecuencia</th><th>Destinatario</th><th>Próximo</th><th>Acciones</th></tr></thead><tbody>' +
+  target.innerHTML = '<table><thead><tr><th scope="col">Frecuencia</th><th scope="col">Destinatario</th><th scope="col">Próximo</th><th scope="col">Acciones</th></tr></thead><tbody>' +
     schedules.map(function (schedule) {
       const id = auth.escapeHtml(schedule.id);
       return '<tr><td>' + auth.escapeHtml(schedule.frequency) + '</td><td>' + auth.escapeHtml(schedule.recipient_email) +
@@ -844,7 +1068,7 @@ async function loadNotifications() {
     if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar los canales.'));
     const channels = await res.json();
     target.innerHTML = channels.length
-      ? '<table><thead><tr><th>Canal</th><th>Destino</th><th>Eventos</th><th>Acciones</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th scope="col">Canal</th><th scope="col">Destino</th><th scope="col">Eventos</th><th scope="col">Acciones</th></tr></thead><tbody>' +
         channels.map(function (channel) {
           const id = auth.escapeHtml(channel.id);
           return '<tr><td>' + auth.escapeHtml(channel.kind) + '</td><td>' + auth.escapeHtml(channel.destination) + '</td><td>' +
@@ -890,7 +1114,7 @@ async function loadRules() {
     if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar las reglas.'));
     const rules = await res.json();
     target.innerHTML = rules.length
-      ? '<table><thead><tr><th>Nombre</th><th>Fuente</th><th>Título contiene</th><th>Severidad</th><th>Etiquetas</th><th>Acción</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th scope="col">Nombre</th><th scope="col">Fuente</th><th scope="col">Título contiene</th><th scope="col">Severidad</th><th scope="col">Etiquetas</th><th scope="col">Acción</th></tr></thead><tbody>' +
         rules.map(function (rule) {
           return '<tr><td>' + auth.escapeHtml(rule.name) + '</td><td>' + auth.escapeHtml(rule.source || 'cualquiera') + '</td><td>' +
             auth.escapeHtml(rule.title_contains || '-') + '</td><td>' + auth.escapeHtml(rule.severity_override || '-') + '</td><td>' +
@@ -927,7 +1151,7 @@ async function loadTemplates() {
     if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar las plantillas.'));
     const templates = await res.json();
     target.innerHTML = templates.length
-      ? '<table><thead><tr><th>Nombre</th><th>Prefijo</th><th>Severidad</th><th>Etiquetas</th><th>Acción</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th scope="col">Nombre</th><th scope="col">Prefijo</th><th scope="col">Severidad</th><th scope="col">Etiquetas</th><th scope="col">Acción</th></tr></thead><tbody>' +
         templates.map(function (template) {
           return '<tr><td>' + auth.escapeHtml(template.name) + '</td><td>' + auth.escapeHtml(template.title_prefix) + '</td><td>' +
             auth.escapeHtml(template.default_severity) + '</td><td>' + auth.escapeHtml((template.default_tags || []).join(', ')) + '</td><td>' +
@@ -1117,7 +1341,7 @@ async function loadSecurityAdmin() {
     } else {
       const blocked = await blockedRes.json();
       target.innerHTML = blocked.length
-        ? '<table><thead><tr><th>Tipo</th><th>Valor</th><th>Motivo</th><th>Activo</th><th>Acción</th></tr></thead><tbody>' +
+        ? '<table><thead><tr><th scope="col">Tipo</th><th scope="col">Valor</th><th scope="col">Motivo</th><th scope="col">Activo</th><th scope="col">Acción</th></tr></thead><tbody>' +
           blocked.map(function (item) {
             return '<tr><td>' + auth.escapeHtml(item.kind) + '</td><td>' + auth.escapeHtml(item.value) + '</td><td>' +
               auth.escapeHtml(item.reason || '') + '</td><td>' + (item.active ? 'sí' : 'no') + '</td><td>' +
@@ -1139,7 +1363,7 @@ async function loadSecurityAdmin() {
     } else {
       const events = await eventsRes.json();
       eventsTarget.innerHTML = events.length
-        ? '<table><thead><tr><th>Evento</th><th>IP</th><th>Ruta</th><th>Procesado</th><th>Fecha</th></tr></thead><tbody>' +
+        ? '<table><thead><tr><th scope="col">Evento</th><th scope="col">IP</th><th scope="col">Ruta</th><th scope="col">Procesado</th><th scope="col">Fecha</th></tr></thead><tbody>' +
           events.slice(0, 30).map(function (item) {
             return '<tr><td>' + auth.escapeHtml(item.event_type) + '</td><td>' + auth.escapeHtml(item.ip) + '</td><td>' +
               auth.escapeHtml(item.path) + '</td><td>' + (item.processed_at ? 'sí' : 'no') + '</td><td>' +
@@ -1460,7 +1684,7 @@ function setupSocActions() {
           auth.escapeHtml(auth.formatDate(data.until)) + ' · límite: ' + auth.escapeHtml(data.limit) +
           (data.truncated ? ' (límite alcanzado; reduce la ventana o sube el límite)' : '') + '</p>' +
           (rules.length
-            ? '<table><thead><tr><th>Regla</th><th>Severidad</th><th>Coincidencias</th><th>Tasa</th><th>Muestras</th></tr></thead><tbody>' +
+            ? '<table><thead><tr><th scope="col">Regla</th><th scope="col">Severidad</th><th scope="col">Coincidencias</th><th scope="col">Tasa</th><th scope="col">Muestras</th></tr></thead><tbody>' +
               rules.map(function (rule) {
                 const rate = Number(rule.match_rate || 0) * 100;
                 return '<tr><td>' + auth.escapeHtml(rule.title) + '</td><td>' + auth.escapeHtml(rule.severity) +
@@ -1819,7 +2043,7 @@ function renderUeba(data) {
   }
   const anomalies = (data && data.anomalies) || [];
   container.innerHTML = anomalies.length
-    ? '<table><thead><tr><th>Tipo</th><th>Entidad</th><th>Severidad</th><th>Detalle</th><th>Acción</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Tipo</th><th scope="col">Entidad</th><th scope="col">Severidad</th><th scope="col">Detalle</th><th scope="col">Acción</th></tr></thead><tbody>' +
       anomalies.map(function (item) {
         const action = canSocWrite()
           ? '<button type="button" class="secondary" data-suppress-kind="' + auth.escapeHtml(item.kind) +
@@ -1874,7 +2098,7 @@ async function loadSocUebaSuppressions() {
   }
   const items = await res.json();
   container.innerHTML = items.length
-    ? '<table><thead><tr><th>Tipo</th><th>Entidad</th><th>Motivo</th><th>Vence</th><th>Acción</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Tipo</th><th scope="col">Entidad</th><th scope="col">Motivo</th><th scope="col">Vence</th><th scope="col">Acción</th></tr></thead><tbody>' +
       items.map(function (item) {
         const action = canSocWrite()
           ? '<button type="button" class="secondary" data-delete-suppression="' + auth.escapeHtml(item.id) + '">Eliminar</button>'
@@ -1917,7 +2141,7 @@ async function loadSocHardening() {
     '<p><strong>Score de hardening:</strong> ' + Number(h.score_percent || 0).toFixed(1) + '% (' +
     h.passed + ' OK / ' + h.failed + ' fallidos)</p>' +
     ((h.findings || []).length
-      ? '<table><thead><tr><th>Host</th><th>Check</th><th>Estado</th><th>Recomendación</th><th>Acción</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th scope="col">Host</th><th scope="col">Check</th><th scope="col">Estado</th><th scope="col">Recomendación</th><th scope="col">Acción</th></tr></thead><tbody>' +
         h.findings.map(function (f) {
           const action = f.status !== 'passed' && canSocWrite()
             ? '<button type="button" class="secondary" data-remediate-finding="' + auth.escapeHtml(f.id) + '">Remediar</button>'
@@ -1956,7 +2180,7 @@ async function loadSocDiscovery() {
   }
   const assets = await res.json();
   list.innerHTML = assets.length
-    ? '<table><thead><tr><th>IP</th><th>Hostname</th><th>Fuente</th><th>Último visto</th><th>Estado</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">IP</th><th scope="col">Hostname</th><th scope="col">Fuente</th><th scope="col">Último visto</th><th scope="col">Estado</th></tr></thead><tbody>' +
       assets.map(function (item) {
         const action = item.promoted_asset_id
           ? 'Promovido'
@@ -1991,7 +2215,7 @@ async function loadSocDiscovery() {
     if (!metricsRes.ok) throw new Error(await auth.readError(metricsRes, 'No se pudieron cargar las métricas recientes.'));
     const samples = await metricsRes.json();
     metrics.innerHTML = samples.length
-      ? '<table><thead><tr><th>Fuente</th><th>Métrica</th><th>Valor</th><th>Fecha</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th scope="col">Fuente</th><th scope="col">Métrica</th><th scope="col">Valor</th><th scope="col">Fecha</th></tr></thead><tbody>' +
         samples.map(function (sample) {
           return '<tr><td>' + auth.escapeHtml(sample.source) + '</td><td>' + auth.escapeHtml(sample.metric_name) +
             '</td><td>' + auth.escapeHtml(String(sample.value)) + '</td><td>' +
@@ -2013,7 +2237,7 @@ async function loadSocHunts() {
   }
   const hunts = await res.json();
   list.innerHTML = hunts.length
-    ? '<table><thead><tr><th>Nombre</th><th>Frecuencia</th><th>Activo</th><th>Último resultado</th><th>Acciones</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Nombre</th><th scope="col">Frecuencia</th><th scope="col">Activo</th><th scope="col">Último resultado</th><th scope="col">Acciones</th></tr></thead><tbody>' +
       hunts.map(function (hunt) {
         const actions = canSocWrite()
           ? '<button type="button" class="secondary" data-run-hunt="' + auth.escapeHtml(hunt.id) + '">Ejecutar</button> ' +
@@ -2070,7 +2294,7 @@ async function loadSocFeeds() {
   }
   const feeds = await res.json();
   list.innerHTML = feeds.length
-    ? '<table><thead><tr><th>Nombre</th><th>Tipo</th><th>Estado</th><th>Última ejecución</th><th>Acciones</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Nombre</th><th scope="col">Tipo</th><th scope="col">Estado</th><th scope="col">Última ejecución</th><th scope="col">Acciones</th></tr></thead><tbody>' +
       feeds.map(function (feed) {
         const actions = canSocWrite()
           ? '<button type="button" class="secondary" data-run-feed="' + auth.escapeHtml(feed.id) + '">Ejecutar</button> ' +
@@ -2122,7 +2346,7 @@ async function loadSocPlaybooks() {
     if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar los playbooks.'));
     const playbooks = await res.json();
     list.innerHTML = playbooks.length
-      ? '<table><thead><tr><th>Nombre</th><th>Disparador</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th scope="col">Nombre</th><th scope="col">Disparador</th><th scope="col">Estado</th><th scope="col">Pasos</th><th scope="col">Acciones</th></tr></thead><tbody>' +
         playbooks.map(function (pb) {
           const stepNames = (pb.steps || []).map(function (step) {
             return step.action + (step.requires_approval ? ' (aprobación)' : '') +
@@ -2216,7 +2440,7 @@ async function loadSocPlaybookRuns() {
     if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar las ejecuciones.'));
     const runs = await res.json();
     list.innerHTML = runs.length
-      ? '<table><thead><tr><th>Ejecución</th><th>Incidente</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th scope="col">Ejecución</th><th scope="col">Incidente</th><th scope="col">Estado</th><th scope="col">Pasos</th><th scope="col">Acciones</th></tr></thead><tbody>' +
         runs.map(function (run) {
           const steps = (run.results || []).map(function (step) {
             const attempts = step.attempts ? ' (' + step.attempts + ' intento' + (step.attempts > 1 ? 's' : '') + ')' : '';
@@ -2306,7 +2530,7 @@ async function loadSocForensics() {
   }
   const collections = await res.json();
   list.innerHTML = collections.length
-    ? '<table><thead><tr><th>Recolección</th><th>Incidente</th><th>Estado</th><th>SHA-256</th><th>Acciones</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Recolección</th><th scope="col">Incidente</th><th scope="col">Estado</th><th scope="col">SHA-256</th><th scope="col">Acciones</th></tr></thead><tbody>' +
       collections.map(function (item) {
         const hash = item.artifacts_hash ? item.artifacts_hash.slice(0, 16) + '…' : 'pendiente';
         const actions = item.status === 'completed'
@@ -2448,7 +2672,7 @@ async function loadSocScans() {
   }
   const scans = await res.json();
   list.innerHTML = scans.length
-    ? '<table><thead><tr><th>Escaneo</th><th>CIDR</th><th>Estado</th><th>Hosts</th><th>Hallados</th><th>Fecha</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Escaneo</th><th scope="col">CIDR</th><th scope="col">Estado</th><th scope="col">Hosts</th><th scope="col">Hallados</th><th scope="col">Fecha</th></tr></thead><tbody>' +
       scans.map(function (scan) {
         return '<tr><td>' + auth.escapeHtml(scan.id) + '</td><td>' + auth.escapeHtml(scan.cidr) +
           '</td><td>' + auth.escapeHtml(scan.status) +
@@ -2470,7 +2694,7 @@ async function loadSocSnmp() {
   }
   const targets = await res.json();
   list.innerHTML = targets.length
-    ? '<table><thead><tr><th>Nombre</th><th>Host</th><th>Intervalo</th><th>Último estado</th><th>Acciones</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Nombre</th><th scope="col">Host</th><th scope="col">Intervalo</th><th scope="col">Último estado</th><th scope="col">Acciones</th></tr></thead><tbody>' +
       targets.map(function (target) {
         let actions = 'solo lectura';
         if (canSocManage()) {
@@ -2530,7 +2754,7 @@ async function loadSocNetflow() {
   }
   const bindings = await res.json();
   list.innerHTML = bindings.length
-    ? '<table><thead><tr><th>Nombre</th><th>IP exportadora</th><th>Creado</th><th>Acciones</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Nombre</th><th scope="col">IP exportadora</th><th scope="col">Creado</th><th scope="col">Acciones</th></tr></thead><tbody>' +
       bindings.map(function (binding) {
         const actions = canSocManage()
           ? '<button type="button" class="secondary" data-delete-netflow="' + auth.escapeHtml(binding.id) +
@@ -2566,7 +2790,7 @@ async function loadSocSyslog() {
   }
   const bindings = await res.json();
   list.innerHTML = bindings.length
-    ? '<table><thead><tr><th>Nombre</th><th>IP exportadora</th><th>Creado</th><th>Acciones</th></tr></thead><tbody>' +
+    ? '<table><thead><tr><th scope="col">Nombre</th><th scope="col">IP exportadora</th><th scope="col">Creado</th><th scope="col">Acciones</th></tr></thead><tbody>' +
       bindings.map(function (binding) {
         const actions = canSocManage()
           ? '<button type="button" class="secondary" data-delete-syslog="' + auth.escapeHtml(binding.id) +
@@ -2626,7 +2850,7 @@ async function loadSocPanel() {
     } else {
       const assets = await assetsRes.json();
       document.getElementById('soc-assets-list').innerHTML = assets.length
-        ? '<table><thead><tr><th>Host</th><th>IP</th><th>SO</th><th>Criticidad</th><th>Estado</th><th>Aislado</th></tr></thead><tbody>' +
+        ? '<table><thead><tr><th scope="col">Host</th><th scope="col">IP</th><th scope="col">SO</th><th scope="col">Criticidad</th><th scope="col">Estado</th><th scope="col">Aislado</th></tr></thead><tbody>' +
           assets.map(function (asset) {
             return '<tr><td>' + auth.escapeHtml(asset.hostname) + '</td><td>' + auth.escapeHtml(asset.ip) + '</td><td>' +
               auth.escapeHtml(asset.os) + '</td><td>' + auth.escapeHtml(asset.criticality) + '</td><td>' +

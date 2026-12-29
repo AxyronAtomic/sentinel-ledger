@@ -421,6 +421,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/auth/2fa/disable", post(two_factor::disable))
         .route("/api/users", get(users::list_users))
         .route("/api/users/:id/role", patch(users::update_user_role))
+        .route("/api/users/:id/active", patch(users::update_user_active))
         .route(
             "/api/users/invitations",
             get(users::list_invitations).post(users::create_invitation),
