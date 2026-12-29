@@ -219,6 +219,7 @@ pub async fn jobs_summary(
         sqlx::query_scalar("SELECT MIN(created_at) FROM jobs WHERE status = 'pending'")
             .fetch_one(&state.pool)
             .await?;
+    #[allow(clippy::type_complexity)]
     let recent_failures: Vec<(i64, String, i32, Option<String>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT id, job_type, attempts, last_error, updated_at
              FROM jobs WHERE status = 'failed'
