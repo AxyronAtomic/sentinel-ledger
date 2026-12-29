@@ -249,6 +249,150 @@ pub async fn get_discovery_scan(
     })))
 }
 
+fn service_name_for_port(port: u16) -> &'static str {
+    match port {
+        21 => "ftp",
+        22 => "ssh",
+        23 => "telnet",
+        25 => "smtp",
+        53 => "dns",
+        80 => "http",
+        110 => "pop3",
+        143 => "imap",
+        161 => "snmp",
+        389 => "ldap",
+        443 => "https",
+        445 => "smb",
+        1433 => "mssql",
+        3306 => "mysql",
+        3389 => "rdp",
+        5432 => "postgresql",
+        5900 => "vnc",
+        6379 => "redis",
+        8000 | 8080 | 8081 | 8888 => "http-alt",
+        8443 => "https-alt",
+        27017 => "mongodb",
+        _ => "tcp",
+    }
+}
+
+fn is_http_probe_port(port: u16) -> bool {
+    matches!(port, 80 | 8000 | 8080 | 8081 | 8888)
+}
+
+fn is_tls_port(port: u16) -> bool {
+    matches!(port, 443 | 8443 | 9443)
+}
+
+fn sanitize_banner(bytes: &[u8]) -> String {
+    let text: String = String::from_utf8_lossy(bytes)
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect()
+}
+
+fn parse_http_server(banner: &str) -> Option<String> {
+    for line in banner.split(['\n', '|']) {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("server:") {
+            let offset = trimmed.len() - rest.len();
+            let value = trimmed[offset..].trim();
+            if !value.is_empty() {
+                return Some(value.chars().take(100).collect());
+            }
+        }
+    }
+    None
+}
+
+fn fingerprint_os_hint(service: &str, banner: &str, product: &str) -> Option<String> {
+    let haystack = format!(
+        "{} {} {}",
+        service.to_ascii_lowercase(),
+        banner.to_ascii_lowercase(),
+        product.to_ascii_lowercase()
+    );
+    if haystack.contains("microsoft-iis") {
+        return Some("Windows (IIS)".to_string());
+    }
+    if haystack.contains("ubuntu") {
+        return Some("Ubuntu Linux".to_string());
+    }
+    if haystack.contains("debian") {
+        return Some("Debian Linux".to_string());
+    }
+    if haystack.contains("freebsd") {
+        return Some("FreeBSD".to_string());
+    }
+    if haystack.contains("openbsd") {
+        return Some("OpenBSD".to_string());
+    }
+    if haystack.contains("windows") || haystack.contains("win32") || haystack.contains("win64") {
+        return Some("Windows".to_string());
+    }
+    None
+}
+
+async fn probe_service(ip: Ipv4Addr, port: u16, mut stream: tokio::net::TcpStream) -> Value {
+    let service = service_name_for_port(port);
+    let mut banner = String::new();
+    let mut product = String::new();
+    if is_http_probe_port(port) {
+        let request = format!("HEAD / HTTP/1.0\r\nHost: {ip}\r\nConnection: close\r\n\r\n");
+        let _ = tokio::time::timeout(
+            Duration::from_millis(250),
+            tokio::io::AsyncWriteExt::write_all(&mut stream, request.as_bytes()),
+        )
+        .await;
+    }
+    if !is_tls_port(port) {
+        let mut buffer = vec![0u8; 1024];
+        if let Ok(Ok(len)) = tokio::time::timeout(
+            Duration::from_millis(300),
+            tokio::io::AsyncReadExt::read(&mut stream, &mut buffer),
+        )
+        .await
+        {
+            if len > 0 {
+                let raw = String::from_utf8_lossy(&buffer[..len]).into_owned();
+                banner = sanitize_banner(&buffer[..len]);
+                if is_http_probe_port(port) {
+                    if let Some(server) = parse_http_server(&raw) {
+                        product = server;
+                    } else if let Some(first_line) = raw.lines().next() {
+                        product = first_line.trim().chars().take(100).collect();
+                    }
+                } else if let Some(ssh_banner) = raw.lines().find(|line| line.starts_with("SSH-")) {
+                    product = ssh_banner
+                        .trim_start_matches("SSH-2.0-")
+                        .trim_start_matches("SSH-1.99-")
+                        .trim_start_matches("SSH-1.5-")
+                        .chars()
+                        .take(100)
+                        .collect();
+                } else if let Some(first_line) = raw.lines().next() {
+                    product = first_line.trim().chars().take(100).collect();
+                }
+            }
+        }
+    }
+    let os_hint = fingerprint_os_hint(service, &banner, &product);
+    json!({
+        "port": port,
+        "service": service,
+        "product": product,
+        "banner": banner,
+        "os_hint": os_hint
+    })
+}
+
 async fn perform_discovery_scan(cidr: &str, ports: &[u16]) -> AppResult<(usize, Vec<Value>)> {
     let hosts = parse_ipv4_cidr(cidr)?;
     let hosts_scanned = hosts.len();
@@ -269,24 +413,40 @@ async fn perform_discovery_scan(cidr: &str, ports: &[u16]) -> AppResult<(usize, 
                 )
                 .await
                 {
-                    Ok(Ok(_stream)) => Some((ip, port)),
+                    Ok(Ok(stream)) => Some((ip, port, probe_service(ip, port, stream).await)),
                     _ => None,
                 }
             });
         }
     }
-    let mut found: BTreeMap<Ipv4Addr, Vec<u16>> = BTreeMap::new();
+    let mut found: BTreeMap<Ipv4Addr, Vec<(u16, Value)>> = BTreeMap::new();
     while let Some(result) = set.join_next().await {
-        if let Ok(Some((ip, port))) = result {
-            found.entry(ip).or_default().push(port);
+        if let Ok(Some((ip, port, service))) = result {
+            found.entry(ip).or_default().push((port, service));
         }
     }
     let services: Vec<Value> = found
         .into_iter()
-        .map(|(ip, mut ports)| {
-            ports.sort_unstable();
-            ports.dedup();
-            json!({"ip": ip.to_string(), "ports": ports})
+        .map(|(ip, mut entries)| {
+            entries.sort_by_key(|(port, _)| *port);
+            entries.dedup_by_key(|(port, _)| *port);
+            let ports: Vec<u16> = entries.iter().map(|(port, _)| *port).collect();
+            let service_list: Vec<Value> = entries.into_iter().map(|(_, value)| value).collect();
+            let mut os_hints: Vec<String> = service_list
+                .iter()
+                .filter_map(|service| service["os_hint"].as_str().map(str::to_string))
+                .collect();
+            os_hints.sort();
+            os_hints.dedup();
+            let mut host = json!({
+                "ip": ip.to_string(),
+                "ports": ports,
+                "services": service_list
+            });
+            if !os_hints.is_empty() {
+                host["os_hint"] = json!(os_hints.join(", "));
+            }
+            host
         })
         .collect();
     Ok((hosts_scanned, services))
@@ -344,6 +504,10 @@ pub async fn run_discovery_scan_job(state: &AppState, payload: &Value) -> AppRes
                     tracing::warn!(error = %err, ip, "no se pudo registrar activo del escaneo");
                 }
                 let port_count = open_ports.as_array().map(Vec::len).unwrap_or(0) as f64;
+                let service_fingerprints = service
+                    .get("services")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
                 let _ = insert_metric_sample(
                     &state.pool,
                     &company_id,
@@ -354,7 +518,12 @@ pub async fn run_discovery_scan_job(state: &AppState, payload: &Value) -> AppRes
                         source: "scan".to_string(),
                         metric_name: "open_ports".to_string(),
                         value: port_count,
-                        labels: json!({"ip": ip, "ports": open_ports}),
+                        labels: json!({
+                            "ip": ip,
+                            "ports": open_ports,
+                            "services": service_fingerprints,
+                            "os_hint": service.get("os_hint").cloned().unwrap_or(Value::Null)
+                        }),
                     },
                 )
                 .await;
@@ -462,7 +631,14 @@ fn ber_oid(oid: &[u64]) -> Vec<u8> {
     ber_tlv(0x06, &content)
 }
 
-fn encode_snmp_get(community: &str, request_id: i64, oids: &[&[u64]]) -> Vec<u8> {
+fn encode_snmp_request(
+    community: &str,
+    request_id: i64,
+    pdu_tag: u8,
+    field1: i64,
+    field2: i64,
+    oids: &[&[u64]],
+) -> Vec<u8> {
     let mut varbinds = Vec::new();
     for oid in oids {
         let mut entry = ber_oid(oid);
@@ -471,14 +647,18 @@ fn encode_snmp_get(community: &str, request_id: i64, oids: &[&[u64]]) -> Vec<u8>
     }
     let var_list = ber_tlv(0x30, &varbinds);
     let mut pdu_content = ber_integer(request_id);
-    pdu_content.extend(ber_integer(0));
-    pdu_content.extend(ber_integer(0));
+    pdu_content.extend(ber_integer(field1));
+    pdu_content.extend(ber_integer(field2));
     pdu_content.extend(var_list);
-    let pdu = ber_tlv(0xA0, &pdu_content);
+    let pdu = ber_tlv(pdu_tag, &pdu_content);
     let mut message = ber_integer(1);
     message.extend(ber_tlv(0x04, community.as_bytes()));
     message.extend(pdu);
     ber_tlv(0x30, &message)
+}
+
+fn encode_snmp_get(community: &str, request_id: i64, oids: &[&[u64]]) -> Vec<u8> {
+    encode_snmp_request(community, request_id, 0xA0, 0, 0, oids)
 }
 
 struct BerReader<'a> {
@@ -643,6 +823,17 @@ fn parse_snmp_response(bytes: &[u8]) -> AppResult<Vec<(String, SnmpValue)>> {
 const OID_SYS_DESCR: &[u64] = &[1, 3, 6, 1, 2, 1, 1, 1, 0];
 const OID_SYS_UPTIME: &[u64] = &[1, 3, 6, 1, 2, 1, 1, 3, 0];
 const OID_SYS_NAME: &[u64] = &[1, 3, 6, 1, 2, 1, 1, 5, 0];
+const OID_IF_DESCR: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 2];
+const OID_IF_TYPE: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 3];
+const OID_IF_SPEED: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 5];
+const OID_IF_PHYS_ADDRESS: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 6];
+const OID_IF_OPER_STATUS: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 8];
+const OID_IF_IN_OCTETS: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 10];
+const OID_IF_IN_ERRORS: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 14];
+const OID_IF_OUT_DISCARDS: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 19];
+const OID_IF_OUT_OCTETS: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 16];
+const OID_IF_HC_IN_OCTETS: &[u64] = &[1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 6];
+const OID_IF_HC_OUT_OCTETS: &[u64] = &[1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 10];
 
 struct SnmpInfo {
     sys_descr: String,
@@ -650,7 +841,21 @@ struct SnmpInfo {
     uptime_ticks: u64,
 }
 
-async fn snmp_get_system(host: &str, port: u16, community: &str) -> AppResult<SnmpInfo> {
+#[derive(Debug, Clone, Default)]
+struct SnmpInterface {
+    index: u32,
+    name: String,
+    if_type: Option<u64>,
+    speed_bps: Option<u64>,
+    phys_address: String,
+    oper_status: Option<u64>,
+    in_octets: Option<u64>,
+    out_octets: Option<u64>,
+    in_errors: Option<u64>,
+    out_discards: Option<u64>,
+}
+
+async fn open_snmp_socket(host: &str, port: u16) -> AppResult<tokio::net::UdpSocket> {
     let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| AppError::bad_request("no se pudo resolver el host SNMP"))?
@@ -670,22 +875,37 @@ async fn snmp_get_system(host: &str, port: u16, community: &str) -> AppResult<Sn
         .connect(addr)
         .await
         .map_err(|err| AppError::internal(format!("no se pudo conectar socket SNMP: {err}")))?;
-    let request_id = Utc::now().timestamp_micros() & 0x7fff_ffff;
+    Ok(socket)
+}
+
+async fn snmp_exchange(
+    socket: &tokio::net::UdpSocket,
+    packet: &[u8],
+    timeout: Duration,
+) -> AppResult<Vec<(String, SnmpValue)>> {
+    socket
+        .send(packet)
+        .await
+        .map_err(|err| AppError::service_unavailable(format!("error enviando SNMP: {err}")))?;
+    let mut buffer = vec![0u8; 8192];
+    let len = tokio::time::timeout(timeout, socket.recv(&mut buffer))
+        .await
+        .map_err(|_| AppError::service_unavailable("timeout esperando respuesta SNMP"))?
+        .map_err(|err| AppError::service_unavailable(format!("error recibiendo SNMP: {err}")))?;
+    parse_snmp_response(&buffer[..len])
+}
+
+async fn snmp_get_system_with_socket(
+    socket: &tokio::net::UdpSocket,
+    community: &str,
+    request_id: i64,
+) -> AppResult<SnmpInfo> {
     let packet = encode_snmp_get(
         community,
         request_id,
         &[OID_SYS_DESCR, OID_SYS_NAME, OID_SYS_UPTIME],
     );
-    socket
-        .send(&packet)
-        .await
-        .map_err(|err| AppError::service_unavailable(format!("error enviando SNMP: {err}")))?;
-    let mut buffer = vec![0u8; 4096];
-    let len = tokio::time::timeout(Duration::from_secs(2), socket.recv(&mut buffer))
-        .await
-        .map_err(|_| AppError::service_unavailable("timeout esperando respuesta SNMP"))?
-        .map_err(|err| AppError::service_unavailable(format!("error recibiendo SNMP: {err}")))?;
-    let values = parse_snmp_response(&buffer[..len])?;
+    let values = snmp_exchange(socket, &packet, Duration::from_secs(2)).await?;
     let mut info = SnmpInfo {
         sys_descr: String::new(),
         sys_name: String::new(),
@@ -700,6 +920,158 @@ async fn snmp_get_system(host: &str, port: u16, community: &str) -> AppResult<Sn
         }
     }
     Ok(info)
+}
+
+fn parse_oid_parts(oid: &str) -> Option<Vec<u64>> {
+    if oid.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for raw in oid.split('.') {
+        parts.push(raw.parse::<u64>().ok()?);
+    }
+    Some(parts)
+}
+
+async fn snmp_walk_column(
+    socket: &tokio::net::UdpSocket,
+    community: &str,
+    request_id: &mut i64,
+    base_oid: &[u64],
+    max_results: usize,
+) -> AppResult<Vec<(u32, SnmpValue)>> {
+    let mut cursor = base_oid.to_vec();
+    let mut out = Vec::new();
+    for _ in 0..16 {
+        *request_id = request_id.wrapping_add(1) & 0x7fff_ffff;
+        let packet = encode_snmp_request(community, *request_id, 0xA5, 0, 24, &[&cursor]);
+        let values = snmp_exchange(socket, &packet, Duration::from_secs(1)).await?;
+        if values.is_empty() {
+            break;
+        }
+        let mut advanced = false;
+        for (oid, value) in values {
+            let Some(parts) = parse_oid_parts(&oid) else {
+                continue;
+            };
+            if !parts.starts_with(base_oid) {
+                return Ok(out);
+            }
+            if parts <= cursor {
+                return Ok(out);
+            }
+            if parts.len() == base_oid.len() + 1 {
+                let index = u32::try_from(parts[base_oid.len()]).unwrap_or(u32::MAX);
+                out.push((index, value));
+                if out.len() >= max_results {
+                    return Ok(out);
+                }
+            }
+            cursor = parts;
+            advanced = true;
+        }
+        if !advanced {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn set_if_name(iface: &mut SnmpInterface, value: &SnmpValue) {
+    if let Some(text) = value.as_text() {
+        iface.name = text.chars().take(80).collect();
+    }
+}
+
+fn set_if_type(iface: &mut SnmpInterface, value: &SnmpValue) {
+    iface.if_type = value.as_u64();
+}
+
+fn set_if_speed(iface: &mut SnmpInterface, value: &SnmpValue) {
+    iface.speed_bps = value.as_u64();
+}
+
+fn set_if_phys_address(iface: &mut SnmpInterface, value: &SnmpValue) {
+    if value.tag == 0x04 && !value.content.is_empty() {
+        iface.phys_address = value
+            .content
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .join(":");
+    }
+}
+
+fn set_if_oper_status(iface: &mut SnmpInterface, value: &SnmpValue) {
+    iface.oper_status = value.as_u64();
+}
+
+fn set_if_in_octets(iface: &mut SnmpInterface, value: &SnmpValue) {
+    iface.in_octets = value.as_u64();
+}
+
+fn set_if_out_octets(iface: &mut SnmpInterface, value: &SnmpValue) {
+    iface.out_octets = value.as_u64();
+}
+
+fn set_if_in_errors(iface: &mut SnmpInterface, value: &SnmpValue) {
+    iface.in_errors = value.as_u64();
+}
+
+fn set_if_out_discards(iface: &mut SnmpInterface, value: &SnmpValue) {
+    iface.out_discards = value.as_u64();
+}
+
+async fn snmp_walk_interfaces(
+    socket: &tokio::net::UdpSocket,
+    community: &str,
+    request_id: &mut i64,
+) -> Vec<SnmpInterface> {
+    type Apply = fn(&mut SnmpInterface, &SnmpValue);
+    let columns: [(&[u64], Apply); 11] = [
+        (OID_IF_DESCR, set_if_name),
+        (OID_IF_TYPE, set_if_type),
+        (OID_IF_SPEED, set_if_speed),
+        (OID_IF_PHYS_ADDRESS, set_if_phys_address),
+        (OID_IF_OPER_STATUS, set_if_oper_status),
+        (OID_IF_IN_OCTETS, set_if_in_octets),
+        (OID_IF_OUT_OCTETS, set_if_out_octets),
+        (OID_IF_IN_ERRORS, set_if_in_errors),
+        (OID_IF_OUT_DISCARDS, set_if_out_discards),
+        (OID_IF_HC_IN_OCTETS, set_if_in_octets),
+        (OID_IF_HC_OUT_OCTETS, set_if_out_octets),
+    ];
+    let mut interfaces: BTreeMap<u32, SnmpInterface> = BTreeMap::new();
+    for (column_index, (oid, apply)) in columns.iter().enumerate() {
+        match snmp_walk_column(socket, community, request_id, oid, 64).await {
+            Ok(items) => {
+                for (index, value) in items {
+                    let entry = interfaces.entry(index).or_insert_with(|| SnmpInterface {
+                        index,
+                        ..SnmpInterface::default()
+                    });
+                    apply(entry, &value);
+                }
+            }
+            Err(err) => {
+                if column_index == 0 {
+                    tracing::debug!(error = %err, "SNMP walk de interfaces no disponible");
+                    return Vec::new();
+                }
+            }
+        }
+    }
+    interfaces
+        .into_values()
+        .map(|mut iface| {
+            if iface.name.is_empty() {
+                iface.name = format!("if{}", iface.index);
+            }
+            iface
+        })
+        .take(64)
+        .collect()
 }
 
 async fn poll_snmp_row(
@@ -726,9 +1098,16 @@ async fn poll_snmp_row(
             return Ok(json!({"ok": false, "error": message}));
         }
     };
-    let result = snmp_get_system(host, port.clamp(1, 65535) as u16, &community).await;
+    let result = async {
+        let socket = open_snmp_socket(host, port.clamp(1, 65535) as u16).await?;
+        let mut request_id = Utc::now().timestamp_micros() & 0x7fff_ffff;
+        let info = snmp_get_system_with_socket(&socket, &community, request_id).await?;
+        let interfaces = snmp_walk_interfaces(&socket, &community, &mut request_id).await;
+        Ok::<_, AppError>((info, interfaces))
+    }
+    .await;
     match result {
-        Ok(info) => {
+        Ok((info, interfaces)) => {
             let labels = json!({
                 "host": host,
                 "sys_name": info.sys_name,
@@ -762,6 +1141,65 @@ async fn poll_snmp_row(
                 },
             )
             .await?;
+            for iface in interfaces.iter().take(64) {
+                let if_labels = json!({
+                    "host": host,
+                    "if_index": iface.index,
+                    "if_name": iface.name,
+                    "if_type": iface.if_type,
+                    "if_speed_bps": iface.speed_bps,
+                    "if_phys_address": iface.phys_address
+                });
+                let mut samples: Vec<(&str, u64)> = Vec::new();
+                if let Some(value) = iface.oper_status {
+                    samples.push(("if_oper_status", value));
+                }
+                if let Some(value) = iface.in_octets {
+                    samples.push(("if_in_octets", value));
+                }
+                if let Some(value) = iface.out_octets {
+                    samples.push(("if_out_octets", value));
+                }
+                if let Some(value) = iface.in_errors {
+                    samples.push(("if_in_errors", value));
+                }
+                if let Some(value) = iface.out_discards {
+                    samples.push(("if_out_discards", value));
+                }
+                for (metric_name, value) in samples {
+                    insert_metric_sample(
+                        &state.pool,
+                        company_id,
+                        asset_id,
+                        "snmp",
+                        MetricInput {
+                            asset_id: asset_id.map(str::to_string),
+                            source: "snmp".to_string(),
+                            metric_name: metric_name.to_string(),
+                            value: value as f64,
+                            labels: if_labels.clone(),
+                        },
+                    )
+                    .await?;
+                }
+            }
+            let interfaces_json: Vec<Value> = interfaces
+                .iter()
+                .map(|iface| {
+                    json!({
+                        "index": iface.index,
+                        "name": iface.name,
+                        "type": iface.if_type,
+                        "speed_bps": iface.speed_bps,
+                        "phys_address": iface.phys_address,
+                        "oper_status": iface.oper_status,
+                        "in_octets": iface.in_octets,
+                        "out_octets": iface.out_octets,
+                        "in_errors": iface.in_errors,
+                        "out_discards": iface.out_discards
+                    })
+                })
+                .collect();
             if let Ok(ip) = host.parse::<IpAddr>() {
                 let _ = record_discovered_asset(
                     &state.pool,
@@ -794,7 +1232,9 @@ async fn poll_snmp_row(
             Ok(json!({
                 "ok": true, "target_id": target_id, "host": host,
                 "sys_name": info.sys_name, "sys_descr": info.sys_descr,
-                "uptime_ticks": info.uptime_ticks
+                "uptime_ticks": info.uptime_ticks,
+                "interfaces_count": interfaces_json.len(),
+                "interfaces": interfaces_json
             }))
         }
         Err(err) => {
@@ -1854,6 +2294,121 @@ mod tests {
         expired_packet.extend(data_set);
         let flows = parse_netflow_packet(exporter, &expired_packet, &mut templates).unwrap();
         assert!(flows.is_empty());
+    }
+
+    #[test]
+    fn discovery_fingerprints_service_banners_and_os_hints() {
+        assert_eq!(service_name_for_port(22), "ssh");
+        assert_eq!(service_name_for_port(443), "https");
+        assert_eq!(service_name_for_port(5432), "postgresql");
+        assert_eq!(service_name_for_port(9999), "tcp");
+        let http = "HTTP/1.1 200 OK\r\nServer: Microsoft-IIS/10.0\r\n\r\n";
+        assert_eq!(
+            parse_http_server(http).as_deref(),
+            Some("Microsoft-IIS/10.0")
+        );
+        assert_eq!(sanitize_banner(b"  hola\r\nmundo\x07  "), "hola mundo");
+        assert_eq!(
+            fingerprint_os_hint(
+                "ssh",
+                "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13",
+                "OpenSSH_9.6p1"
+            ),
+            Some("Ubuntu Linux".to_string())
+        );
+        assert_eq!(
+            fingerprint_os_hint("http-alt", "", "Microsoft-IIS/10.0"),
+            Some("Windows (IIS)".to_string())
+        );
+        assert_eq!(fingerprint_os_hint("http", "", "nginx"), None);
+    }
+
+    fn snmp_test_response(
+        community: &str,
+        request_id: i64,
+        varbinds: &[(&[u64], u8, &[u8])],
+    ) -> Vec<u8> {
+        let mut list = Vec::new();
+        for (oid, tag, value) in varbinds {
+            let mut entry = ber_oid(oid);
+            entry.extend(ber_tlv(*tag, value));
+            list.extend(ber_tlv(0x30, &entry));
+        }
+        let var_list = ber_tlv(0x30, &list);
+        let mut pdu_content = ber_integer(request_id);
+        pdu_content.extend(ber_integer(0));
+        pdu_content.extend(ber_integer(0));
+        pdu_content.extend(var_list);
+        let pdu = ber_tlv(0xA2, &pdu_content);
+        let mut message = ber_integer(1);
+        message.extend(ber_tlv(0x04, community.as_bytes()));
+        message.extend(pdu);
+        ber_tlv(0x30, &message)
+    }
+
+    #[tokio::test]
+    async fn snmp_walk_reads_interface_table() {
+        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let responder = tokio::spawn(async move {
+            let mut buffer = [0u8; 2048];
+            for count in 1..=40 {
+                let Ok((_, peer)) = server.recv_from(&mut buffer).await else {
+                    break;
+                };
+                let response = match count {
+                    1 => snmp_test_response(
+                        "public",
+                        1,
+                        &[
+                            (OID_SYS_NAME, 0x04, b"edge-switch"),
+                            (OID_SYS_UPTIME, 0x43, &[0, 0, 0x10, 0]),
+                        ],
+                    ),
+                    2 => snmp_test_response(
+                        "public",
+                        2,
+                        &[
+                            (
+                                &[1, 3, 6, 1, 2, 1, 2, 2, 1, 2, 1],
+                                0x04,
+                                b"GigabitEthernet0/1",
+                            ),
+                            (&[1, 3, 6, 1, 2, 1, 2, 2, 1, 2, 2], 0x04, b"Gi0/2"),
+                        ],
+                    ),
+                    3 => snmp_test_response("public", 3, &[(OID_SYS_DESCR, 0x04, b"end-of-mib")]),
+                    7 => snmp_test_response(
+                        "public",
+                        7,
+                        &[
+                            (&[1, 3, 6, 1, 2, 1, 2, 2, 1, 8, 1], 0x02, &[1]),
+                            (&[1, 3, 6, 1, 2, 1, 2, 2, 1, 8, 2], 0x02, &[2]),
+                        ],
+                    ),
+                    8 => snmp_test_response("public", 8, &[(OID_SYS_DESCR, 0x04, b"end-of-mib")]),
+                    _ => snmp_test_response("public", count as i64, &[]),
+                };
+                if server.send_to(&response, peer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let socket = open_snmp_socket("127.0.0.1", addr.port()).await.unwrap();
+        let mut request_id = 10;
+        let info = snmp_get_system_with_socket(&socket, "public", request_id)
+            .await
+            .unwrap();
+        assert_eq!(info.sys_name, "edge-switch");
+        assert_eq!(info.uptime_ticks, 4096);
+        let interfaces = snmp_walk_interfaces(&socket, "public", &mut request_id).await;
+        assert_eq!(interfaces.len(), 2);
+        assert_eq!(interfaces[0].index, 1);
+        assert_eq!(interfaces[0].name, "GigabitEthernet0/1");
+        assert_eq!(interfaces[0].oper_status, Some(1));
+        assert_eq!(interfaces[1].name, "Gi0/2");
+        assert_eq!(interfaces[1].oper_status, Some(2));
+        responder.abort();
     }
 
     #[test]
