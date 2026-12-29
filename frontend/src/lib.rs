@@ -601,7 +601,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
     </label>
     <p class="small">La simulación (dry-run) calcula qué pasos se ejecutarían y cuáles requieren aprobación sin persistir cambios ni ejecutar acciones.</p>
   </div>
-  <div id="soc-playbook-dryrun-result" class="small" role="status"></div>
+  <div id="soc-playbook-dryrun-result" class="small" role="status">Aún no se ha simulado ningún playbook.</div>
   <div id="soc-playbooks-list">Cargando...</div>
   <h4>Ejecuciones y aprobaciones pendientes</h4>
   <div id="soc-playbook-runs">Cargando...</div>
