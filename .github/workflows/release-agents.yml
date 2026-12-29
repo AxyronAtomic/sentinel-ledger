@@ -1,0 +1,118 @@
+name: Release Agents
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "agent-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Construir artefactos y checksums
+        run: ./scripts/build-agent-artifacts.sh
+
+      - name: Probar scripts del agente
+        run: ./scripts/test-agent-scripts.sh
+
+      - name: Firmar con GPG si hay secreto configurado
+        id: gpg_sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          SIGNING_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            ./scripts/sign-agent-artifacts.sh
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            ./scripts/sign-agent-artifacts.sh --allow-unsigned
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GPG_PRIVATE_KEY no configurado; artefactos publicados SIN firma GPG (solo checksums SHA256)"
+          fi
+
+      - name: Subir artefactos
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-agent-artifacts
+          path: dist/agents/
+
+  sign-macos:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sentinel-agent-artifacts
+          path: dist/agents
+      - name: Construir y firmar paquete macOS si hay identidad
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] || [ -n "${APPLE_CERTIFICATE_P12_BASE64:-}" ]; then
+            ./scripts/sign-macos-agent.sh
+          else
+            ./scripts/sign-macos-agent.sh --allow-unsigned
+            echo "::notice::Sin secretos Apple configurados; paquete .pkg generado SIN firma ni notarización"
+          fi
+      - name: Verificar y subir paquete macOS
+        run: |
+          if ls dist/agents/*.pkg >/dev/null 2>&1; then
+            shasum -a 256 dist/agents/*.pkg > dist/agents/SHA256SUMS-macos
+          fi
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-agent-macos-package
+          path: |
+            dist/agents/*.pkg
+            dist/agents/SHA256SUMS-macos
+          if-no-files-found: warn
+
+  sign-windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sentinel-agent-artifacts
+          path: dist/agents
+      - name: Firmar scripts/paquete Windows si hay certificado
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $zip = Get-ChildItem dist/agents -Filter 'sentinel-agent-*-windows.zip' | Select-Object -First 1
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath dist/agents/windows-unpacked -Force
+          $agent = 'dist/agents/windows-unpacked/scripts/sentinel-agent.ps1'
+          $installer = 'dist/agents/windows-unpacked/scripts/install-sentinel-agent.ps1'
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PFX_BASE64)) {
+            & pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/sign-windows.ps1 -ArtifactPath $agent
+            & pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/sign-windows.ps1 -ArtifactPath $installer
+            Write-Output "Windows agent artifacts signed with Authenticode"
+          } else {
+            & pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/sign-windows.ps1 -ArtifactPath $agent -AllowUnsigned
+            Write-Output "::notice::WINDOWS_CERTIFICATE_PFX_BASE64 no configurado; scripts Windows publicados SIN firma Authenticode"
+          }
+          Compress-Archive -Path 'dist/agents/windows-unpacked/*' -DestinationPath 'dist/agents/sentinel-agent-windows-signed.zip' -Force
+          (Get-FileHash -Algorithm SHA256 'dist/agents/sentinel-agent-windows-signed.zip').Hash.ToLower() + '  sentinel-agent-windows-signed.zip' | Set-Content 'dist/agents/SHA256SUMS-windows'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-agent-windows-package
+          path: |
+            dist/agents/sentinel-agent-windows-signed.zip
+            dist/agents/SHA256SUMS-windows
+          if-no-files-found: warn

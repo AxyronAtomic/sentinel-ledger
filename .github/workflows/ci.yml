@@ -76,6 +76,9 @@ jobs:
             bash -n "$file"
           done
 
+      - name: Probar scripts del agente (checksums, firma, artefactos)
+        run: ./scripts/test-agent-scripts.sh
+
       - name: Esperar stripe-mock
         run: |
           for _ in $(seq 1 30); do
@@ -121,3 +124,19 @@ jobs:
           npx playwright test
           REQUESTS=100 CONCURRENCY=10 ./scripts/load-smoke.sh
           kill $APP_PID || true
+
+  windows-agent-syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parsear scripts PowerShell del agente
+        shell: pwsh
+        run: |
+          foreach ($file in @('scripts/sentinel-agent.ps1','scripts/install-sentinel-agent.ps1','scripts/sign-windows.ps1')) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors) | Out-Null
+            if ($errors -and $errors.Count -gt 0) {
+              throw "$file : $($errors[0].Message)"
+            }
+          }
+          ./scripts/sentinel-agent.ps1 -Version
