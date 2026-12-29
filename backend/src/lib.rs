@@ -16,7 +16,7 @@ use axum::{
     Router,
 };
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
 use tower_http::trace::TraceLayer;
 
@@ -31,6 +31,8 @@ pub struct AppState {
     pub metrics: Arc<metrics::Metrics>,
     pub rate_limiter: Arc<security::rate_limit::RateLimiter>,
     pub http: reqwest::Client,
+    pub ready: Arc<AtomicBool>,
+    pub shutdown: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl AppState {
@@ -40,6 +42,7 @@ impl AppState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let redis_url = config.redis_url.clone();
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
         Self {
             pool,
             config: Arc::new(config),
@@ -50,6 +53,8 @@ impl AppState {
                 redis_url,
             )),
             http,
+            ready: Arc::new(AtomicBool::new(true)),
+            shutdown: Arc::new(shutdown_tx),
         }
     }
 }
@@ -574,6 +579,8 @@ pub fn app(state: AppState) -> Router {
 
     let public = Router::new()
         .route("/health", get(health::health))
+        .route("/readyz", get(health::readyz))
+        .route("/livez", get(health::livez))
         .route("/openapi.json", get(openapi::openapi_json))
         .route("/metrics", get(health::metrics))
         .route("/api/auth/refresh", post(auth::routes::refresh))
@@ -641,11 +648,37 @@ pub fn app(state: AppState) -> Router {
 
 pub async fn run(addr: std::net::SocketAddr, state: AppState) -> Result<(), std::io::Error> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let ready = state.ready.clone();
+    let shutdown = state.shutdown.clone();
     axum::serve(listener, app(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            ready.store(false, std::sync::atomic::Ordering::SeqCst);
+            let _ = shutdown.send(true);
+            tracing::info!("señal de apagado recibida; cerrando aceptación de tráfico");
+        })
         .await
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(signal) => signal,
+                Err(err) => {
+                    tracing::warn!(error = %err, "no se pudo registrar SIGTERM; se usará Ctrl+C");
+                    let _ = tokio::signal::ctrl_c().await;
+                    return;
+                }
+            };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

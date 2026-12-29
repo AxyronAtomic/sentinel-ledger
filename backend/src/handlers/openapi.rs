@@ -30,6 +30,13 @@ pub async fn openapi_json() -> Json<Value> {
         }
     };
     add("/health", "get", "Estado del servicio", false);
+    add(
+        "/readyz",
+        "get",
+        "Readiness (base de datos y apagado ordenado)",
+        false,
+    );
+    add("/livez", "get", "Liveness del proceso", false);
     add("/metrics", "get", "Métricas Prometheus", false);
     add("/openapi.json", "get", "Especificación OpenAPI", false);
     add(

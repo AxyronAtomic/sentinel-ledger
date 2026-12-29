@@ -5,6 +5,7 @@ ALTER TABLE collector_bindings
     ADD CONSTRAINT collector_bindings_kind_check
     CHECK (kind IN ('netflow', 'syslog'));
 
+DELETE FROM snmp_targets WHERE version = '3';
 ALTER TABLE snmp_targets
     DROP COLUMN IF EXISTS auth_password_enc,
     DROP COLUMN IF EXISTS auth_protocol,
@@ -17,4 +18,3 @@ ALTER TABLE snmp_targets
     DROP CONSTRAINT IF EXISTS snmp_targets_version_check;
 ALTER TABLE snmp_targets
     ADD CONSTRAINT snmp_targets_version_check CHECK (version IN ('2c'));
-DELETE FROM snmp_targets WHERE version = '3';

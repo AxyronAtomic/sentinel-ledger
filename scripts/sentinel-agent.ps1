@@ -419,6 +419,14 @@ function Invoke-AgentForensics {
         type = 'disk_volumes'; collected_at = $collectedAt;
         data = @(Get-SafeData { Get-Volume -ErrorAction SilentlyContinue | Select-Object DriveLetter, FileSystemLabel, FileSystem, Size, SizeRemaining | ConvertTo-Json -Depth 2 } 50)
     })
+    [void]$artifacts.Add([ordered]@{
+        type = 'disk_layout'; collected_at = $collectedAt;
+        data = @(Get-SafeData { Get-Disk -ErrorAction SilentlyContinue | Select-Object Number, FriendlyName, PartitionStyle, Size, OperationalStatus | ConvertTo-Json -Depth 2 } 50)
+    })
+    [void]$artifacts.Add([ordered]@{
+        type = 'memory_overview'; collected_at = $collectedAt;
+        data = @(Get-SafeData { Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory | ConvertTo-Json -Depth 2; Get-CimInstance Win32_PageFileUsage | Select-Object Name, AllocatedBaseSize, CurrentUsage | ConvertTo-Json -Depth 2 } 20)
+    })
 
     return [ordered]@{
         metadata = [ordered]@{

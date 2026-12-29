@@ -9794,3 +9794,41 @@ async fn user_activation_audit_csv_scim_and_api_key_controls_work() {
     assert!(audit.contains("scim.token_created"));
     assert!(audit.contains("scim.token_revoked"));
 }
+
+#[tokio::test]
+async fn readiness_and_liveness_endpoints_reflect_state() {
+    let state = test_state().await;
+    let ready_state = state.clone();
+    let app = app(state);
+
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/livez", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["status"], "alive");
+
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/readyz", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let ready = json_body(res).await;
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(ready["database"], "ok");
+
+    ready_state
+        .ready
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/readyz", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let not_ready = json_body(res).await;
+    assert_eq!(not_ready["status"], "not_ready");
+    assert_eq!(not_ready["ready"], false);
+}

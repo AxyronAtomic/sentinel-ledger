@@ -123,6 +123,8 @@ jobs:
           ./scripts/e2e-smoke.sh
           npx playwright test
           REQUESTS=100 CONCURRENCY=10 ./scripts/load-smoke.sh
+          SOAK_DURATION_SECONDS=8 SOAK_CONCURRENCY=8 ./scripts/soak-test.sh
+          BIN=./target/release/backend ./scripts/ha-smoke.sh
           kill $APP_PID || true
 
   windows-agent-syntax:

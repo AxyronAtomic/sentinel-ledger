@@ -429,6 +429,8 @@ if is_macos:
         {"type": "mounts", "collected_at": collected_at, "data": run("mount")},
         {"type": "kernel_extensions", "collected_at": collected_at, "data": run("kmutil showloaded 2>/dev/null | head -n 200 || kextstat 2>/dev/null | head -n 200")},
         {"type": "quarantine_events", "collected_at": collected_at, "data": run("log show --last 1h --style compact --predicate 'subsystem == \"com.apple.quarantine\"' 2>/dev/null | tail -n 100")},
+        {"type": "disk_layout", "collected_at": collected_at, "data": run("diskutil list 2>/dev/null; df -h 2>/dev/null")},
+        {"type": "memory_overview", "collected_at": collected_at, "data": run("vm_stat 2>/dev/null | head -n 80; sysctl vm.swapusage 2>/dev/null")},
     ]
 else:
     artifacts = [
@@ -445,7 +447,9 @@ else:
         {"type": "accounts_and_keys", "collected_at": collected_at, "data": run("cat /etc/passwd 2>/dev/null; echo '--- sudoers ---'; grep -Rhv '^#' /etc/sudoers /etc/sudoers.d 2>/dev/null | head -n 100; echo '--- authorized_keys ---'; find /root /home -maxdepth 3 -name authorized_keys -type f -exec sh -c 'echo \"== $1 ==\"; cat \"$1\"' _ {} \\; 2>/dev/null | head -n 200")},
         {"type": "mounts", "collected_at": collected_at, "data": run("cat /proc/mounts 2>/dev/null | head -n 100")},
         {"type": "kernel_modules", "collected_at": collected_at, "data": run("lsmod 2>/dev/null | head -n 200")},
-        {"type": "pid1_environment", "collected_at": collected_at, "data": run("tr '\\0' '\\n' < /proc/1/environ 2>/dev/null | head -n 100")},
+        {"type": "pid1_environment", "collected_at": collected_at, "data": run("tr '\\0' '\\n' < /proc/1/environ 2>/dev/null | head -100")},
+        {"type": "disk_layout", "collected_at": collected_at, "data": run("lsblk -a -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS 2>/dev/null || df -hT 2>/dev/null; cat /proc/partitions 2>/dev/null | head -n 100")},
+        {"type": "memory_overview", "collected_at": collected_at, "data": run("head -n 80 /proc/meminfo 2>/dev/null; echo '--- maps pid1 ---'; head -n 80 /proc/1/maps 2>/dev/null")},
     ]
 print(json.dumps({
     "metadata": {"hostname": socket.gethostname(), "collected_at": collected_at, "artifact_count": len(artifacts)},
