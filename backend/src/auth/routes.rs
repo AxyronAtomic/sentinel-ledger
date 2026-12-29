@@ -104,7 +104,7 @@ pub async fn register(
     let user = sqlx::query_as::<_, User>(
         "INSERT INTO users (id, email, password_hash, role, company_id, name)
          VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, company_id, name, role, email, NULL::TEXT AS custom_role_id, created_at",
+         RETURNING id, company_id, name, role, email, NULL::TEXT AS custom_role_id, is_active, created_at",
     )
     .bind(&user_id)
     .bind(&email)
@@ -229,6 +229,7 @@ pub async fn login(
         role: row.role,
         email: row.email,
         custom_role_id: row.custom_role_id,
+        is_active: row.is_active,
         created_at: row.created_at,
     };
     let pair = issue_token_pair(&state.pool, &state.config, &user).await?;
@@ -360,7 +361,7 @@ pub async fn me(
 
 async fn fetch_user(pool: &PgPool, user_id: &str) -> AppResult<User> {
     sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, custom_role_id, created_at FROM users WHERE id = $1",
+        "SELECT id, company_id, name, role, email, custom_role_id, is_active, created_at FROM users WHERE id = $1",
     )
     .bind(user_id)
     .fetch_optional(pool)
@@ -436,7 +437,7 @@ pub async fn accept_invitation(
     let user = sqlx::query_as::<_, User>(
         "INSERT INTO users (id, email, password_hash, role, company_id, name)
          VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, company_id, name, role, email, NULL::TEXT AS custom_role_id, created_at",
+         RETURNING id, company_id, name, role, email, NULL::TEXT AS custom_role_id, is_active, created_at",
     )
     .bind(&user_id)
     .bind(&email)
@@ -691,6 +692,7 @@ async fn verify_two_factor_login(
         role: row.role.clone(),
         email: row.email.clone(),
         custom_role_id: row.custom_role_id.clone(),
+        is_active: row.is_active,
         created_at: row.created_at,
     };
     let pair = issue_token_pair(&state.pool, &state.config, &user).await?;

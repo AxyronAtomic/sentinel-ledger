@@ -57,6 +57,12 @@ async fn main() {
     if let Some(listen) = state.config.syslog_tcp_listen.clone() {
         backend::handlers::secops_syslog::spawn_syslog_tcp_listener(state.clone(), listen);
     }
+    if let Some(listen) = state.config.sflow_listen.clone() {
+        backend::handlers::secops_collectors::spawn_sflow_listener(state.clone(), listen);
+    }
+    if let Some(listen) = state.config.snmp_trap_listen.clone() {
+        backend::handlers::secops_collectors::spawn_snmp_trap_listener(state.clone(), listen);
+    }
     spawn_background_worker(state.clone());
 
     tracing::info!(%addr, "Sentinel Ledger backend escuchando");
@@ -81,8 +87,16 @@ fn init_tracing(config: &Config) {
 fn spawn_background_worker(state: AppState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        let mut shutdown_rx = state.shutdown.subscribe();
         loop {
-            interval.tick().await;
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        tracing::info!("worker de jobs detenido por apagado ordenado");
+                        break;
+                    }
+                }
+                _ = interval.tick() => {
             for job_type in [
                 "export.run",
                 "webhook.retry",
@@ -101,10 +115,12 @@ fn spawn_background_worker(state: AppState) {
                     tracing::error!(error = %err, job_type, "no se pudo encolar job");
                 }
             }
-            match backend::handlers::jobs::process_jobs(&state, 20).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "jobs procesados"),
-                Err(err) => tracing::error!(error = %err, "falló el worker de jobs"),
+                    match backend::handlers::jobs::process_jobs(&state, 20).await {
+                        Ok(0) => {}
+                        Ok(count) => tracing::info!(count, "jobs procesados"),
+                        Err(err) => tracing::error!(error = %err, "falló el worker de jobs"),
+                    }
+                }
             }
         }
     });

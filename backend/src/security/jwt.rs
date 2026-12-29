@@ -121,7 +121,7 @@ pub async fn rotate_refresh_token(
         .execute(&mut *tx)
         .await?;
     let user = sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, created_at FROM users WHERE id = $1",
+        "SELECT id, company_id, name, role, email, is_active, created_at FROM users WHERE id = $1",
     )
     .bind(&user_id)
     .fetch_optional(&mut *tx)

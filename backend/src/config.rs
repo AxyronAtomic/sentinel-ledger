@@ -79,6 +79,10 @@ pub struct Config {
     pub syslog_udp_listen: Option<String>,
     pub syslog_tcp_listen: Option<String>,
     pub syslog_default_company: Option<String>,
+    pub sflow_listen: Option<String>,
+    pub sflow_default_company: Option<String>,
+    pub snmp_trap_listen: Option<String>,
+    pub snmp_trap_default_company: Option<String>,
 }
 
 impl Config {
@@ -175,6 +179,20 @@ impl Config {
             _ => None,
         };
 
+        let forensic_seal_key = env::var("FORENSIC_SEAL_KEY")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        if production
+            && !forensic_seal_key
+                .as_deref()
+                .is_some_and(|key| key.len() >= 32)
+        {
+            return Err(
+                "FORENSIC_SEAL_KEY es obligatorio en producción (mínimo 32 caracteres)".to_string(),
+            );
+        }
+
         Ok(Self {
             production,
             environment,
@@ -269,10 +287,7 @@ impl Config {
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
-            forensic_seal_key: env::var("FORENSIC_SEAL_KEY")
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
+            forensic_seal_key,
             forensic_worm_retention_days: env::var("FORENSIC_WORM_RETENTION_DAYS")
                 .ok()
                 .and_then(|value| value.parse::<i64>().ok())
@@ -297,6 +312,22 @@ impl Config {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
             syslog_default_company: env::var("SYSLOG_DEFAULT_COMPANY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            sflow_listen: env::var("SFLOW_LISTEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            sflow_default_company: env::var("SFLOW_DEFAULT_COMPANY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            snmp_trap_listen: env::var("SNMP_TRAP_LISTEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            snmp_trap_default_company: env::var("SNMP_TRAP_DEFAULT_COMPANY_ID")
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
