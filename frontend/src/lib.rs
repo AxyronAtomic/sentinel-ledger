@@ -144,21 +144,21 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
   </ul>
   <button type="button" id="onboarding-dismiss" class="secondary">Entendido</button>
 </div>
-<form id="incident-search-form" class="actions">
-  <input type="search" id="search-q" placeholder="Buscar título o resumen" />
-  <select id="search-status">
+<form id="incident-search-form" class="actions" role="search">
+  <input type="search" id="search-q" placeholder="Buscar título o resumen" aria-label="Buscar incidentes por título o resumen" />
+  <select id="search-status" aria-label="Filtrar por estado">
     <option value="">Todos los estados</option>
     <option value="abierto">abierto</option>
     <option value="en_revision">en_revision</option>
     <option value="cerrado">cerrado</option>
   </select>
-  <select id="search-severity">
+  <select id="search-severity" aria-label="Filtrar por severidad">
     <option value="">Toda severidad</option>
     <option value="alta">alta</option>
     <option value="media">media</option>
     <option value="baja">baja</option>
   </select>
-  <input type="text" id="search-tag" placeholder="Etiqueta" />
+  <input type="text" id="search-tag" placeholder="Etiqueta" aria-label="Filtrar por etiqueta" />
   <button type="submit" id="search-submit">Buscar</button>
   <button type="button" id="search-clear" class="secondary">Limpiar</button>
 </form>
@@ -357,10 +357,22 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <h2>Auditoría</h2>
 <div class="card" id="audit-list">Cargando...</div>
 </div>
+<div id="jobs-section" hidden>
+<h2>Salud de jobs en segundo plano</h2>
+<div class="card">
+  <div class="actions">
+    <button type="button" id="jobs-refresh" class="secondary">Actualizar jobs</button>
+  </div>
+  <p id="jobs-message" class="small" role="status"></p>
+  <div id="jobs-summary">Cargando...</div>
+  <h3>Jobs recientes</h3>
+  <div id="jobs-list">Cargando...</div>
+</div>
+</div>
 <div id="ai-section" hidden>
 <h2>IA y modelo</h2>
 <div class="card" id="ai-usage">Cargando...</div>
-<div class="card">
+<div class="card" id="ai-settings-card">
   <p class="small" id="ai-pricing"></p>
   <form id="ai-settings-form" class="form-spaced">
     <label>Modo de IA
@@ -570,7 +582,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
       <div class="actions">
         <button type="button" id="soc-playbook-add-step" class="secondary">Añadir paso</button>
       </div>
-      <p class="small">Editor visual: cada paso permite elegir acción, argumentos y reintentos (0-5). Las acciones destructivas requieren aprobación humana; las ejecuciones se pueden revertir desde la lista de ejecuciones.</p>
+      <p class="small">Editor visual: cada paso permite elegir acción, argumentos, reintentos (0-5) y una condición <code>when</code> opcional en JSON (por ejemplo <code>{"previous_status":"completed"}</code> o <code>{"severity":"alta"}</code>). Las acciones destructivas requieren aprobación humana; las ejecuciones se pueden revertir desde la lista de ejecuciones.</p>
     </div>
     <details>
       <summary>JSON avanzado de pasos</summary>
@@ -581,8 +593,15 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
     </details>
     <button type="submit">Crear playbook</button>
   </form>
-  <p class="small">Acciones: <code>webhook</code>, <code>notify</code>, <code>tag_incident</code> (args.tags), <code>block_ip</code> (args.ip pública), <code>isolate_asset</code>/<code>restore_network</code>/<code>command</code> (args.asset_id, args.command_type), <code>kill_process</code> (args.asset_id, args.pid/name). Opcional: <code>retries</code> (0-5) por paso.</p>
+  <p class="small">Acciones: <code>webhook</code>, <code>notify</code>, <code>tag_incident</code> (args.tags), <code>block_ip</code> (args.ip pública), <code>isolate_asset</code>/<code>restore_network</code>/<code>command</code> (args.asset_id, args.command_type), <code>kill_process</code> (args.asset_id, args.pid/name). Opcional: <code>retries</code> (0-5) y <code>when</code> (objeto JSON) por paso.</p>
   <p id="soc-playbook-message" class="small" role="status"></p>
+  <div class="form-spaced">
+    <label>ID de incidente para ejecutar o simular (opcional)
+      <input type="text" id="soc-playbook-incident" placeholder="INC-001" />
+    </label>
+    <p class="small">La simulación (dry-run) calcula qué pasos se ejecutarían y cuáles requieren aprobación sin persistir cambios ni ejecutar acciones.</p>
+  </div>
+  <div id="soc-playbook-dryrun-result" class="small" role="status"></div>
   <div id="soc-playbooks-list">Cargando...</div>
   <h4>Ejecuciones y aprobaciones pendientes</h4>
   <div id="soc-playbook-runs">Cargando...</div>
@@ -596,6 +615,19 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
     <button type="submit">Importar regla Sigma</button>
   </form>
   <p id="soc-sigma-message" class="small" role="status"></p>
+  <form id="soc-sigma-backtest-form" class="form-spaced" data-soc-perm="incidents.write">
+    <h4>Backtest contra telemetría histórica</h4>
+    <div class="actions">
+      <label>Días hacia atrás
+        <input type="number" id="soc-sigma-backtest-days" class="field-inline" min="1" max="90" value="30" />
+      </label>
+      <label>Límite de eventos
+        <input type="number" id="soc-sigma-backtest-limit" class="field-inline" min="1" max="5000" value="1000" />
+      </label>
+    </div>
+    <button type="submit" id="soc-sigma-backtest-submit" class="secondary">Probar regla actual contra historial</button>
+  </form>
+  <div id="soc-sigma-backtest-results" class="small" role="status"></div>
   <div class="actions">
     <button type="button" id="soc-ueba-refresh" class="secondary" data-soc-perm="incidents.write">Analizar anomalías UEBA</button>
     <button type="button" id="soc-ueba-incidents" class="secondary" data-soc-perm="incidents.write">Crear incidentes UEBA</button>

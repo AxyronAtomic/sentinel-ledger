@@ -2,6 +2,26 @@ const auth = window.SentinelAuth;
 auth.bindLogout();
 let currentUser = null;
 
+function hasPermission(permission) {
+  return Boolean(currentUser && Array.isArray(currentUser.permissions) &&
+    currentUser.permissions.includes(permission));
+}
+
+function canAuditRead() {
+  return hasPermission('company.manage') || hasPermission('audit.read');
+}
+
+function setLoading(target, text) {
+  if (!target) return;
+  target.innerHTML = '<p class="small">' + auth.escapeHtml(text || 'Cargando...') + '</p>';
+}
+
+function showLoadError(target, error, fallback) {
+  if (!target) return;
+  target.innerHTML = '<p class="error">' +
+    auth.escapeHtml((error && error.message) || fallback || 'No se pudieron cargar los datos.') + '</p>';
+}
+
 async function init() {
   try {
     currentUser = await auth.loadCurrentUser();
@@ -37,26 +57,35 @@ async function init() {
     setupSecurity();
     setupSocPermissions();
     await loadSocPanel();
-    if (currentUser.role === 'administrador') {
+    const canManage = hasPermission('company.manage');
+    if (canManage) {
+      const jobsRefresh = document.getElementById('jobs-refresh');
+      if (jobsRefresh) jobsRefresh.onclick = function () { loadJobs(); };
       setupBilling();
-      await loadUsers();
-      await loadInvitations();
-      await loadCustomRoles();
-      await loadExportSchedules();
-      await loadWebhooks();
-      await loadAudit();
-      await loadAiUsage();
-      await loadAnalytics();
-      await loadReports();
-      await loadNotifications();
-      await loadRules();
-      await loadTemplates();
-      await loadAiSettings();
-      await loadSecurityAdmin();
       setupAdminForms();
       setupGapForms();
       setupSecurityAdminForms();
+      await Promise.allSettled([
+        loadUsers(),
+        loadInvitations(),
+        loadCustomRoles(),
+        loadExportSchedules(),
+        loadWebhooks(),
+        loadAiSettings(),
+        loadReports(),
+        loadNotifications(),
+        loadRules(),
+        loadTemplates(),
+        loadSecurityAdmin(),
+        loadJobs()
+      ]);
+    } else {
+      const aiSettingsCard = document.getElementById('ai-settings-card');
+      if (aiSettingsCard) aiSettingsCard.hidden = true;
     }
+    const commonLoads = [loadAiPricing(), loadAiUsage(), loadAnalytics()];
+    if (canAuditRead()) commonLoads.push(loadAudit());
+    await Promise.allSettled(commonLoads);
   } catch (error) {
     document.getElementById('company').innerHTML =
       '<p class="error">' + auth.escapeHtml(error.message || 'No se pudo cargar el portal.') + '</p>';
@@ -422,41 +451,156 @@ async function loadWebhooks() {
 }
 
 async function loadAudit() {
+  if (!canAuditRead()) return;
   const section = document.getElementById('audit-section');
   const target = document.getElementById('audit-list');
+  if (!section || !target) return;
   section.hidden = false;
-  const response = await auth.authFetch('/api/audit-logs?limit=50');
-  if (!response.ok) {
-    target.innerHTML = '<p class="error">' + auth.escapeHtml(await auth.readError(response, 'No se pudo cargar la auditoría.')) + '</p>';
-    return;
+  setLoading(target, 'Cargando auditoría...');
+  try {
+    const response = await auth.authFetch('/api/audit-logs?limit=50');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo cargar la auditoría.'));
+    const logs = await response.json();
+    target.innerHTML = logs.length
+      ? '<table><thead><tr><th>Acción</th><th>Actor</th><th>Objetivo</th><th>Fecha</th></tr></thead><tbody>' +
+        logs.map(function (log) {
+          return '<tr><td>' + auth.escapeHtml(log.action) + '</td><td>' + auth.escapeHtml(log.actor_id || 'sistema') + '</td><td>' +
+            auth.escapeHtml(log.target_type + ' ' + log.target_id) + '</td><td>' +
+            auth.escapeHtml(auth.formatDate(log.created_at)) + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin eventos de auditoría.</p>';
+  } catch (error) {
+    showLoadError(target, error, 'No se pudo cargar la auditoría.');
   }
-  const logs = await response.json();
-  target.innerHTML = logs.length
-    ? '<table><thead><tr><th>Acción</th><th>Actor</th><th>Objetivo</th><th>Fecha</th></tr></thead><tbody>' +
-      logs.map(function (log) {
-        return '<tr><td>' + auth.escapeHtml(log.action) + '</td><td>' + auth.escapeHtml(log.actor_id || 'sistema') + '</td><td>' +
-          auth.escapeHtml(log.target_type + ' ' + log.target_id) + '</td><td>' +
-          auth.escapeHtml(auth.formatDate(log.created_at)) + '</td></tr>';
-      }).join('') + '</tbody></table>'
-    : '<p class="empty">Sin eventos de auditoría.</p>';
+}
+
+async function loadJobs() {
+  if (!hasPermission('company.manage')) return;
+  const section = document.getElementById('jobs-section');
+  const summaryTarget = document.getElementById('jobs-summary');
+  const listTarget = document.getElementById('jobs-list');
+  if (!section || !summaryTarget || !listTarget) return;
+  section.hidden = false;
+  setLoading(summaryTarget, 'Cargando salud de jobs...');
+  setLoading(listTarget, 'Cargando jobs recientes...');
+  try {
+    const [summaryRes, jobsRes] = await Promise.all([
+      auth.authFetch('/api/jobs/summary'),
+      auth.authFetch('/api/jobs')
+    ]);
+    if (!summaryRes.ok) throw new Error(await auth.readError(summaryRes, 'No se pudo cargar la salud de jobs.'));
+    if (!jobsRes.ok) throw new Error(await auth.readError(jobsRes, 'No se pudieron cargar los jobs.'));
+    const summary = await summaryRes.json();
+    const jobs = await jobsRes.json();
+    const byStatus = Object.keys(summary.by_status || {}).map(function (status) {
+      return status + ': ' + summary.by_status[status];
+    }).join(', ') || 'sin datos';
+    const byType = Object.keys(summary.by_type || {}).map(function (type) {
+      const statuses = summary.by_type[type] || {};
+      return type + ' (' + Object.keys(statuses).map(function (status) {
+        return status + '=' + statuses[status];
+      }).join(', ') + ')';
+    }).join(' · ') || 'sin datos';
+    const failures = summary.recent_failures || [];
+    summaryTarget.innerHTML =
+      '<p><strong>Total:</strong> ' + auth.escapeHtml(summary.total) +
+      ' · <strong>Por estado:</strong> ' + auth.escapeHtml(byStatus) + '</p>' +
+      '<p><strong>Pendientes vencidos:</strong> ' + auth.escapeHtml(summary.due_pending) +
+      ' · <strong>Corriendo estancados (&gt;15m):</strong> ' + auth.escapeHtml(summary.stalled_running) +
+      ' · <strong>Fallos 24h:</strong> ' + auth.escapeHtml(summary.failures_24h) + '</p>' +
+      '<p><strong>Pendiente más antiguo:</strong> ' +
+      auth.escapeHtml(summary.oldest_pending_at ? auth.formatDate(summary.oldest_pending_at) : 'ninguno') + '</p>' +
+      '<p><strong>Por tipo:</strong> ' + auth.escapeHtml(byType) + '</p>' +
+      '<h4>Fallos recientes (últimos 10)</h4>' +
+      (failures.length
+        ? '<table><thead><tr><th>ID</th><th>Tipo</th><th>Intentos</th><th>Último error</th><th>Fecha</th><th>Acción</th></tr></thead><tbody>' +
+          failures.map(function (job) {
+            return '<tr><td>' + auth.escapeHtml(job.id) + '</td><td>' + auth.escapeHtml(job.job_type) +
+              '</td><td>' + auth.escapeHtml(job.attempts) + '</td><td>' + auth.escapeHtml(job.last_error || '') +
+              '</td><td>' + auth.escapeHtml(auth.formatDate(job.updated_at)) + '</td><td>' +
+              '<button type="button" class="secondary" data-retry-job="' + auth.escapeHtml(job.id) + '">Reintentar</button>' +
+              '</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<p class="empty">Sin fallos recientes.</p>');
+    listTarget.innerHTML = jobs.length
+      ? '<table><thead><tr><th>ID</th><th>Tipo</th><th>Estado</th><th>Intentos</th><th>Programado</th><th>Último error</th><th>Acción</th></tr></thead><tbody>' +
+        jobs.map(function (job) {
+          const action = job.status === 'failed'
+            ? '<button type="button" class="secondary" data-retry-job="' + auth.escapeHtml(job.id) + '">Reintentar</button>'
+            : '';
+          return '<tr><td>' + auth.escapeHtml(job.id) + '</td><td>' + auth.escapeHtml(job.job_type) +
+            '</td><td>' + auth.escapeHtml(job.status) + '</td><td>' + auth.escapeHtml(job.attempts) +
+            '</td><td>' + auth.escapeHtml(auth.formatDate(job.run_at)) + '</td><td>' +
+            auth.escapeHtml(job.last_error || '') + '</td><td>' + action + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin jobs registrados.</p>';
+    const retry = async function (button) {
+      const id = button.getAttribute('data-retry-job');
+      const message = document.getElementById('jobs-message');
+      button.disabled = true;
+      message.textContent = '';
+      message.className = 'small';
+      try {
+        const res = await auth.authFetch('/api/jobs/' + encodeURIComponent(id) + '/retry', {
+          method: 'POST', body: '{}'
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo reintentar el job.'));
+        message.textContent = 'Job ' + id + ' reprogramado como pendiente.';
+        message.className = 'success';
+        await loadJobs();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo reintentar el job.';
+        message.className = 'error';
+        button.disabled = false;
+      }
+    };
+    summaryTarget.onclick = function (event) {
+      const button = event.target.closest('[data-retry-job]');
+      if (button) retry(button);
+    };
+    listTarget.onclick = function (event) {
+      const button = event.target.closest('[data-retry-job]');
+      if (button) retry(button);
+    };
+  } catch (error) {
+    showLoadError(summaryTarget, error, 'No se pudo cargar la salud de jobs.');
+    showLoadError(listTarget, error, 'No se pudieron cargar los jobs.');
+  }
 }
 
 async function loadAiUsage() {
   const section = document.getElementById('ai-section');
   const target = document.getElementById('ai-usage');
+  if (!section || !target) return;
   section.hidden = false;
-  const response = await auth.authFetch('/api/ai/usage');
-  if (!response.ok) {
-    target.innerHTML = '<p class="error">' + auth.escapeHtml(await auth.readError(response, 'No se pudo cargar el consumo de IA.')) + '</p>';
-    return;
+  setLoading(target, 'Cargando consumo de IA...');
+  try {
+    const response = await auth.authFetch('/api/ai/usage');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo cargar el consumo de IA.'));
+    const data = await response.json();
+    target.innerHTML = '<p><strong>Configurado:</strong> ' + (data.configured ? 'sí (' + auth.escapeHtml(data.model) + ')' : 'no (analista local)') + '</p>' +
+      '<p><strong>Tokens este mes:</strong> ' + auth.escapeHtml(data.total_tokens) + ' / ' + auth.escapeHtml(data.monthly_token_budget) + '</p>' +
+      '<p><strong>Costo estimado:</strong> USD ' + auth.escapeHtml(Number(data.cost_usd || 0).toFixed(4)) + '</p>' +
+      '<p><strong>Últimas llamadas:</strong> ' + ((data.recent || []).slice(0, 5).map(function (use) {
+        return auth.escapeHtml(use.status + ' (' + use.input_tokens + '+' + use.output_tokens + ' tokens)');
+      }).join(', ') || 'ninguna') + '</p>';
+  } catch (error) {
+    showLoadError(target, error, 'No se pudo cargar el consumo de IA.');
   }
-  const data = await response.json();
-  target.innerHTML = '<p><strong>Configurado:</strong> ' + (data.configured ? 'sí (' + auth.escapeHtml(data.model) + ')' : 'no (analista local)') + '</p>' +
-    '<p><strong>Tokens este mes:</strong> ' + auth.escapeHtml(data.total_tokens) + ' / ' + auth.escapeHtml(data.monthly_token_budget) + '</p>' +
-    '<p><strong>Costo estimado:</strong> USD ' + auth.escapeHtml(Number(data.cost_usd || 0).toFixed(4)) + '</p>' +
-    '<p><strong>Últimas llamadas:</strong> ' + (data.recent || []).slice(0, 5).map(function (use) {
-      return auth.escapeHtml(use.status + ' (' + use.input_tokens + '+' + use.output_tokens + ' tokens)');
-    }).join(', ') + '</p>';
+}
+
+async function loadAiPricing() {
+  const target = document.getElementById('ai-pricing');
+  if (!target) return;
+  try {
+    const response = await auth.authFetch('/api/ai/pricing');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo cargar el precio de IA.'));
+    const pricing = await response.json();
+    target.textContent = 'Precios: local USD 0 · BYO USD 0 (pagas tu proveedor) · IA gestionada plataforma USD ' +
+      pricing.platform_addon_price_usd + '/mes.';
+  } catch (error) {
+    target.textContent = (error && error.message) || 'No se pudo cargar el precio de IA.';
+  }
 }
 
 function setupAdminForms() {
@@ -694,40 +838,45 @@ async function loadNotifications() {
   const target = document.getElementById('notifications-list');
   if (!section || !target) return;
   section.hidden = false;
-  const res = await auth.authFetch('/api/notification-channels');
-  if (!res.ok) return;
-  const channels = await res.json();
-  target.innerHTML = channels.length
-    ? '<table><thead><tr><th>Canal</th><th>Destino</th><th>Eventos</th><th>Acciones</th></tr></thead><tbody>' +
-      channels.map(function (channel) {
-        const id = auth.escapeHtml(channel.id);
-        return '<tr><td>' + auth.escapeHtml(channel.kind) + '</td><td>' + auth.escapeHtml(channel.destination) + '</td><td>' +
-          auth.escapeHtml((channel.events || []).join(', ') || 'todos') + '</td><td>' +
-          '<button type="button" data-test-channel="' + id + '">Probar</button> ' +
-          '<button type="button" class="danger" data-delete-channel="' + id + '">Eliminar</button></td></tr>';
-      }).join('') + '</tbody></table>'
-    : '<p class="empty">Sin canales.</p>';
-  target.onclick = async function (event) {
-    const message = document.getElementById('notification-message');
-    const test = event.target.closest('[data-test-channel]');
-    const del = event.target.closest('[data-delete-channel]');
-    try {
-      if (test) {
-        const res = await auth.authFetch('/api/notification-channels/' + encodeURIComponent(test.getAttribute('data-test-channel')) + '/test', { method: 'POST', body: '{}' });
-        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo probar el canal.'));
-        const data = await res.json();
-        message.textContent = 'Resultado: ' + data.status;
-        message.className = data.status === 'delivered' ? 'success' : 'error';
-      } else if (del) {
-        const res = await auth.authFetch('/api/notification-channels/' + encodeURIComponent(del.getAttribute('data-delete-channel')), { method: 'DELETE' });
-        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el canal.'));
-        await loadNotifications();
+  setLoading(target, 'Cargando canales...');
+  try {
+    const res = await auth.authFetch('/api/notification-channels');
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar los canales.'));
+    const channels = await res.json();
+    target.innerHTML = channels.length
+      ? '<table><thead><tr><th>Canal</th><th>Destino</th><th>Eventos</th><th>Acciones</th></tr></thead><tbody>' +
+        channels.map(function (channel) {
+          const id = auth.escapeHtml(channel.id);
+          return '<tr><td>' + auth.escapeHtml(channel.kind) + '</td><td>' + auth.escapeHtml(channel.destination) + '</td><td>' +
+            auth.escapeHtml((channel.events || []).join(', ') || 'todos') + '</td><td>' +
+            '<button type="button" data-test-channel="' + id + '">Probar</button> ' +
+            '<button type="button" class="danger" data-delete-channel="' + id + '">Eliminar</button></td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin canales.</p>';
+    target.onclick = async function (event) {
+      const message = document.getElementById('notification-message');
+      const test = event.target.closest('[data-test-channel]');
+      const del = event.target.closest('[data-delete-channel]');
+      try {
+        if (test) {
+          const res = await auth.authFetch('/api/notification-channels/' + encodeURIComponent(test.getAttribute('data-test-channel')) + '/test', { method: 'POST', body: '{}' });
+          if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo probar el canal.'));
+          const data = await res.json();
+          message.textContent = 'Resultado: ' + data.status;
+          message.className = data.status === 'delivered' ? 'success' : 'error';
+        } else if (del) {
+          const res = await auth.authFetch('/api/notification-channels/' + encodeURIComponent(del.getAttribute('data-delete-channel')), { method: 'DELETE' });
+          if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el canal.'));
+          await loadNotifications();
+        }
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo completar la operación.';
+        message.className = 'error';
       }
-    } catch (error) {
-      message.textContent = error.message || 'No se pudo completar la operación.';
-      message.className = 'error';
-    }
-  };
+    };
+  } catch (error) {
+    showLoadError(target, error, 'No se pudieron cargar los canales.');
+  }
 }
 
 async function loadRules() {
@@ -735,24 +884,36 @@ async function loadRules() {
   const target = document.getElementById('rules-list');
   if (!section || !target) return;
   section.hidden = false;
-  const res = await auth.authFetch('/api/ingest-rules');
-  if (!res.ok) return;
-  const rules = await res.json();
-  target.innerHTML = rules.length
-    ? '<table><thead><tr><th>Nombre</th><th>Fuente</th><th>Título contiene</th><th>Severidad</th><th>Etiquetas</th><th>Acción</th></tr></thead><tbody>' +
-      rules.map(function (rule) {
-        return '<tr><td>' + auth.escapeHtml(rule.name) + '</td><td>' + auth.escapeHtml(rule.source || 'cualquiera') + '</td><td>' +
-          auth.escapeHtml(rule.title_contains || '-') + '</td><td>' + auth.escapeHtml(rule.severity_override || '-') + '</td><td>' +
-          auth.escapeHtml((rule.tags || []).join(', ')) + '</td><td>' +
-          '<button type="button" class="danger" data-delete-rule="' + auth.escapeHtml(rule.id) + '">Eliminar</button></td></tr>';
-      }).join('') + '</tbody></table>'
-    : '<p class="empty">Sin reglas.</p>';
-  target.onclick = async function (event) {
-    const del = event.target.closest('[data-delete-rule]');
-    if (!del) return;
-    const res = await auth.authFetch('/api/ingest-rules/' + encodeURIComponent(del.getAttribute('data-delete-rule')), { method: 'DELETE' });
-    if (res.ok) await loadRules();
-  };
+  setLoading(target, 'Cargando reglas...');
+  try {
+    const res = await auth.authFetch('/api/ingest-rules');
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar las reglas.'));
+    const rules = await res.json();
+    target.innerHTML = rules.length
+      ? '<table><thead><tr><th>Nombre</th><th>Fuente</th><th>Título contiene</th><th>Severidad</th><th>Etiquetas</th><th>Acción</th></tr></thead><tbody>' +
+        rules.map(function (rule) {
+          return '<tr><td>' + auth.escapeHtml(rule.name) + '</td><td>' + auth.escapeHtml(rule.source || 'cualquiera') + '</td><td>' +
+            auth.escapeHtml(rule.title_contains || '-') + '</td><td>' + auth.escapeHtml(rule.severity_override || '-') + '</td><td>' +
+            auth.escapeHtml((rule.tags || []).join(', ')) + '</td><td>' +
+            '<button type="button" class="danger" data-delete-rule="' + auth.escapeHtml(rule.id) + '">Eliminar</button></td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin reglas.</p>';
+    target.onclick = async function (event) {
+      const del = event.target.closest('[data-delete-rule]');
+      if (!del) return;
+      const message = document.getElementById('rule-message');
+      try {
+        const res = await auth.authFetch('/api/ingest-rules/' + encodeURIComponent(del.getAttribute('data-delete-rule')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar la regla.'));
+        await loadRules();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo eliminar la regla.';
+        message.className = 'error';
+      }
+    };
+  } catch (error) {
+    showLoadError(target, error, 'No se pudieron cargar las reglas.');
+  }
 }
 
 async function loadTemplates() {
@@ -760,23 +921,35 @@ async function loadTemplates() {
   const target = document.getElementById('templates-list');
   if (!section || !target) return;
   section.hidden = false;
-  const res = await auth.authFetch('/api/case-templates');
-  if (!res.ok) return;
-  const templates = await res.json();
-  target.innerHTML = templates.length
-    ? '<table><thead><tr><th>Nombre</th><th>Prefijo</th><th>Severidad</th><th>Etiquetas</th><th>Acción</th></tr></thead><tbody>' +
-      templates.map(function (template) {
-        return '<tr><td>' + auth.escapeHtml(template.name) + '</td><td>' + auth.escapeHtml(template.title_prefix) + '</td><td>' +
-          auth.escapeHtml(template.default_severity) + '</td><td>' + auth.escapeHtml((template.default_tags || []).join(', ')) + '</td><td>' +
-          '<button type="button" class="danger" data-delete-template="' + auth.escapeHtml(template.id) + '">Eliminar</button></td></tr>';
-      }).join('') + '</tbody></table>'
-    : '<p class="empty">Sin plantillas.</p>';
-  target.onclick = async function (event) {
-    const del = event.target.closest('[data-delete-template]');
-    if (!del) return;
-    const res = await auth.authFetch('/api/case-templates/' + encodeURIComponent(del.getAttribute('data-delete-template')), { method: 'DELETE' });
-    if (res.ok) await loadTemplates();
-  };
+  setLoading(target, 'Cargando plantillas...');
+  try {
+    const res = await auth.authFetch('/api/case-templates');
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar las plantillas.'));
+    const templates = await res.json();
+    target.innerHTML = templates.length
+      ? '<table><thead><tr><th>Nombre</th><th>Prefijo</th><th>Severidad</th><th>Etiquetas</th><th>Acción</th></tr></thead><tbody>' +
+        templates.map(function (template) {
+          return '<tr><td>' + auth.escapeHtml(template.name) + '</td><td>' + auth.escapeHtml(template.title_prefix) + '</td><td>' +
+            auth.escapeHtml(template.default_severity) + '</td><td>' + auth.escapeHtml((template.default_tags || []).join(', ')) + '</td><td>' +
+            '<button type="button" class="danger" data-delete-template="' + auth.escapeHtml(template.id) + '">Eliminar</button></td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin plantillas.</p>';
+    target.onclick = async function (event) {
+      const del = event.target.closest('[data-delete-template]');
+      if (!del) return;
+      const message = document.getElementById('template-message');
+      try {
+        const res = await auth.authFetch('/api/case-templates/' + encodeURIComponent(del.getAttribute('data-delete-template')), { method: 'DELETE' });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar la plantilla.'));
+        await loadTemplates();
+      } catch (error) {
+        message.textContent = error.message || 'No se pudo eliminar la plantilla.';
+        message.className = 'error';
+      }
+    };
+  } catch (error) {
+    showLoadError(target, error, 'No se pudieron cargar las plantillas.');
+  }
 }
 
 function setupGapForms() {
@@ -909,13 +1082,17 @@ async function loadAiSettings() {
       message.textContent = 'Modo actual: ' + settings.mode + ' · addon plataforma: ' +
         (settings.ai_platform_addon ? 'activo' : 'inactivo') + ' · plan: ' + settings.plan;
     }
+    if (!settingsRes.ok) throw new Error(await auth.readError(settingsRes, 'No se pudo cargar la configuración de IA.'));
     if (pricingRes.ok) {
       const pricing = await pricingRes.json();
       document.getElementById('ai-pricing').textContent =
         'Precios: local USD 0 · BYO USD 0 (pagas tu proveedor) · IA gestionada plataforma USD ' +
         pricing.platform_addon_price_usd + '/mes.';
     }
-  } catch (_error) {}
+  } catch (error) {
+    message.textContent = (error && error.message) || 'No se pudo cargar la configuración de IA.';
+    message.className = 'error';
+  }
 }
 
 async function loadSecurityAdmin() {
@@ -930,9 +1107,12 @@ async function loadSecurityAdmin() {
       document.getElementById('security-auto-block').checked = policy.auto_block_ips !== false;
       document.getElementById('security-auto-disable').checked = !!policy.auto_disable_users;
     }
+    if (!policyRes.ok) throw new Error(await auth.readError(policyRes, 'No se pudo cargar la política de seguridad.'));
     const blockedRes = await auth.authFetch('/api/security/blocked');
     const target = document.getElementById('security-blocked-list');
-    if (blockedRes.ok) {
+    if (!blockedRes.ok) {
+      showLoadError(target, new Error(await auth.readError(blockedRes, 'No se pudieron cargar los bloqueos.')), 'No se pudieron cargar los bloqueos.');
+    } else {
       const blocked = await blockedRes.json();
       target.innerHTML = blocked.length
         ? '<table><thead><tr><th>Tipo</th><th>Valor</th><th>Motivo</th><th>Activo</th><th>Acción</th></tr></thead><tbody>' +
@@ -952,7 +1132,9 @@ async function loadSecurityAdmin() {
     }
     const eventsRes = await auth.authFetch('/api/security/events');
     const eventsTarget = document.getElementById('security-events-list');
-    if (eventsRes.ok) {
+    if (!eventsRes.ok) {
+      showLoadError(eventsTarget, new Error(await auth.readError(eventsRes, 'No se pudieron cargar los eventos de seguridad.')), 'No se pudieron cargar los eventos de seguridad.');
+    } else {
       const events = await eventsRes.json();
       eventsTarget.innerHTML = events.length
         ? '<table><thead><tr><th>Evento</th><th>IP</th><th>Ruta</th><th>Procesado</th><th>Fecha</th></tr></thead><tbody>' +
@@ -963,7 +1145,9 @@ async function loadSecurityAdmin() {
           }).join('') + '</tbody></table>'
         : '<p class="empty">Sin eventos.</p>';
     }
-  } catch (_error) {}
+  } catch (error) {
+    showLoadError(document.getElementById('security-blocked-list'), error, 'No se pudo cargar la administración de seguridad.');
+  }
 }
 
 function setupSecurityAdminForms() {
@@ -1061,11 +1245,6 @@ function setupSecurityAdminForms() {
 
 
 let socActionsReady = false;
-
-function hasPermission(permission) {
-  return Boolean(currentUser && Array.isArray(currentUser.permissions) &&
-    currentUser.permissions.includes(permission));
-}
 
 function canSocWrite() {
   return hasPermission('incidents.write');
@@ -1237,6 +1416,61 @@ function setupSocActions() {
           '. Nota: las condiciones AND/OR complejas de Sigma se expanden en reglas individuales.', 'success');
       } catch (error) {
         socMessage('soc-sigma-message', error.message || 'Error', 'error');
+      }
+    };
+  }
+
+  const backtestForm = document.getElementById('soc-sigma-backtest-form');
+  if (backtestForm) {
+    backtestForm.onsubmit = async function (event) {
+      event.preventDefault();
+      const result = document.getElementById('soc-sigma-backtest-results');
+      const button = document.getElementById('soc-sigma-backtest-submit');
+      const yaml = document.getElementById('soc-sigma-yaml').value;
+      if (!yaml.trim()) {
+        result.innerHTML = '<p class="error">Escribe una regla Sigma en el campo superior antes de ejecutar el backtest.</p>';
+        return;
+      }
+      const days = Math.min(90, Math.max(1, Number(document.getElementById('soc-sigma-backtest-days').value) || 30));
+      const limit = Math.min(5000, Math.max(1, Number(document.getElementById('soc-sigma-backtest-limit').value) || 1000));
+      const until = new Date();
+      const since = new Date(until.getTime() - days * 24 * 60 * 60 * 1000);
+      setLoading(result, 'Analizando telemetría histórica...');
+      if (button) button.disabled = true;
+      try {
+        const res = await auth.authFetch('/api/detection-rules/backtest', {
+          method: 'POST',
+          body: JSON.stringify({
+            sigma_yaml: yaml,
+            since: since.toISOString(),
+            until: until.toISOString(),
+            limit: limit
+          })
+        });
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo ejecutar el backtest Sigma.'));
+        const data = await res.json();
+        const rules = data.rules || [];
+        result.innerHTML =
+          '<p class="small">Eventos analizados: ' + auth.escapeHtml(data.total_events) +
+          ' · ventana: ' + auth.escapeHtml(auth.formatDate(data.since)) + ' → ' +
+          auth.escapeHtml(auth.formatDate(data.until)) + ' · límite: ' + auth.escapeHtml(data.limit) +
+          (data.truncated ? ' (límite alcanzado; reduce la ventana o sube el límite)' : '') + '</p>' +
+          (rules.length
+            ? '<table><thead><tr><th>Regla</th><th>Severidad</th><th>Coincidencias</th><th>Tasa</th><th>Muestras</th></tr></thead><tbody>' +
+              rules.map(function (rule) {
+                const rate = Number(rule.match_rate || 0) * 100;
+                return '<tr><td>' + auth.escapeHtml(rule.title) + '</td><td>' + auth.escapeHtml(rule.severity) +
+                  '</td><td>' + auth.escapeHtml(rule.matches) + '</td><td>' + rate.toFixed(2) + '%</td><td class="small">' +
+                  auth.escapeHtml((rule.samples || []).slice(0, 5).map(function (sample) {
+                    return (sample.process_name || sample.event_type || sample.event_id) +
+                      (sample.user_name ? ' / ' + sample.user_name : '');
+                  }).join(', ') || 'sin muestras') + '</td></tr>';
+              }).join('') + '</tbody></table>'
+            : '<p class="empty">Sin reglas de detección evaluadas.</p>');
+      } catch (error) {
+        result.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudo ejecutar el backtest Sigma.') + '</p>';
+      } finally {
+        if (button) button.disabled = false;
       }
     };
   }
@@ -1455,7 +1689,7 @@ function renderPlaybookArgs(row, action, existing) {
   });
 }
 
-function addPlaybookStepRow(action, args, retries) {
+function addPlaybookStepRow(action, args, retries, when) {
   const builder = document.getElementById('soc-playbook-builder');
   if (!builder) return;
   const row = document.createElement('div');
@@ -1480,7 +1714,7 @@ function addPlaybookStepRow(action, args, retries) {
   retriesInput.max = '5';
   retriesInput.value = String(retries || 0);
   retriesInput.setAttribute('data-step-retries', '');
-  retriesInput.style.width = '70px';
+  retriesInput.className = 'field-inline';
   retriesLabel.appendChild(retriesInput);
   const remove = document.createElement('button');
   remove.type = 'button';
@@ -1492,8 +1726,17 @@ function addPlaybookStepRow(action, args, retries) {
   header.appendChild(remove);
   const argsDiv = document.createElement('div');
   argsDiv.className = 'form-spaced playbook-step-args';
+  const whenLabel = document.createElement('label');
+  whenLabel.textContent = 'Condición when (JSON opcional; ej. {"previous_status":"completed"}) ';
+  const whenInput = document.createElement('input');
+  whenInput.type = 'text';
+  whenInput.placeholder = '{"previous_status":"completed"}';
+  whenInput.setAttribute('data-step-when', '');
+  whenInput.value = when && typeof when === 'object' ? JSON.stringify(when) : '';
+  whenLabel.appendChild(whenInput);
   row.appendChild(header);
   row.appendChild(argsDiv);
+  row.appendChild(whenLabel);
   builder.appendChild(row);
   renderPlaybookArgs(row, select.value, args || {});
   select.onchange = function () { renderPlaybookArgs(row, select.value, {}); };
@@ -1504,10 +1747,10 @@ function initPlaybookBuilder() {
   if (!builder || builder.getAttribute('data-ready') === '1') return;
   builder.setAttribute('data-ready', '1');
   builder.innerHTML = '';
-  addPlaybookStepRow('tag_incident', { tags: ['revisar'] }, 0);
+  addPlaybookStepRow('tag_incident', { tags: ['revisar'] }, 0, null);
   const addButton = document.getElementById('soc-playbook-add-step');
   if (addButton) {
-    addButton.onclick = function () { addPlaybookStepRow('tag_incident', {}, 0); };
+    addButton.onclick = function () { addPlaybookStepRow('tag_incident', {}, 0, null); };
   }
   const raw = document.getElementById('soc-playbook-steps');
   if (raw) {
@@ -1527,7 +1770,7 @@ function collectPlaybookSteps() {
     if (!Array.isArray(parsed)) throw new Error('Los pasos deben ser un array JSON.');
     return parsed;
   }
-  return Array.prototype.map.call(rows, function (row) {
+  return Array.prototype.map.call(rows, function (row, index) {
     const action = row.querySelector('[data-step-action]').value;
     const args = {};
     row.querySelectorAll('[data-step-arg]').forEach(function (input) {
@@ -1543,6 +1786,20 @@ function collectPlaybookSteps() {
     const step = { action: action, args: args };
     const retries = Number(row.querySelector('[data-step-retries]').value || 0);
     if (retries > 0) step.retries = Math.min(5, Math.max(0, Math.floor(retries)));
+    const whenInput = row.querySelector('[data-step-when]');
+    const whenText = whenInput ? whenInput.value.trim() : '';
+    if (whenText) {
+      let when;
+      try {
+        when = JSON.parse(whenText);
+      } catch (_error) {
+        throw new Error('La condición when del paso ' + (index + 1) + ' debe ser JSON válido.');
+      }
+      if (!when || typeof when !== 'object' || Array.isArray(when)) {
+        throw new Error('La condición when del paso ' + (index + 1) + ' debe ser un objeto JSON.');
+      }
+      step.when = when;
+    }
     return step;
   });
 }
@@ -1595,8 +1852,11 @@ function renderUeba(data) {
 async function loadSocUeba() {
   try {
     const res = await auth.authFetch('/api/ueba/anomalies');
-    if (res.ok) renderUeba(await res.json());
-  } catch (_error) {}
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar las anomalías UEBA.'));
+    renderUeba(await res.json());
+  } catch (error) {
+    showLoadError(document.getElementById('soc-ueba-list'), error, 'No se pudieron cargar las anomalías UEBA.');
+  }
   await loadSocUebaSuppressions();
 }
 
@@ -1604,7 +1864,10 @@ async function loadSocUebaSuppressions() {
   const container = document.getElementById('soc-ueba-suppressions');
   if (!container) return;
   const res = await auth.authFetch('/api/ueba/suppressions');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(container, new Error(await auth.readError(res, 'No se pudieron cargar las supresiones UEBA.')), 'No se pudieron cargar las supresiones UEBA.');
+    return;
+  }
   const items = await res.json();
   container.innerHTML = items.length
     ? '<table><thead><tr><th>Tipo</th><th>Entidad</th><th>Motivo</th><th>Vence</th><th>Acción</th></tr></thead><tbody>' +
@@ -1636,8 +1899,15 @@ async function loadSocUebaSuppressions() {
 async function loadSocHardening() {
   const container = document.getElementById('soc-hardening');
   if (!container) return;
-  const res = await auth.authFetch('/api/hardening/overview');
-  if (!res.ok) return;
+  let res;
+  try {
+    res = await auth.authFetch('/api/hardening/overview');
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo cargar el hardening.'));
+  } catch (error) {
+    showLoadError(container, error, 'No se pudo cargar el hardening.');
+    return;
+  }
+  try {
   const h = await res.json();
   container.innerHTML =
     '<p><strong>Score de hardening:</strong> ' + Number(h.score_percent || 0).toFixed(1) + '% (' +
@@ -1667,13 +1937,19 @@ async function loadSocHardening() {
       }
     };
   });
+  } catch (error) {
+    showLoadError(container, error, 'No se pudo cargar el hardening.');
+  }
 }
 
 async function loadSocDiscovery() {
   const list = document.getElementById('soc-discovery-list');
   if (!list) return;
   const res = await auth.authFetch('/api/discovery/assets');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(list, new Error(await auth.readError(res, 'No se pudieron cargar los activos descubiertos.')), 'No se pudieron cargar los activos descubiertos.');
+    return;
+  }
   const assets = await res.json();
   list.innerHTML = assets.length
     ? '<table><thead><tr><th>IP</th><th>Hostname</th><th>Fuente</th><th>Último visto</th><th>Estado</th></tr></thead><tbody>' +
@@ -1705,10 +1981,11 @@ async function loadSocDiscovery() {
       }
     };
   });
-  const metricsRes = await auth.authFetch('/api/metrics/samples?limit=10');
-  if (metricsRes.ok) {
+  const metrics = document.getElementById('soc-metrics-list');
+  try {
+    const metricsRes = await auth.authFetch('/api/metrics/samples?limit=10');
+    if (!metricsRes.ok) throw new Error(await auth.readError(metricsRes, 'No se pudieron cargar las métricas recientes.'));
     const samples = await metricsRes.json();
-    const metrics = document.getElementById('soc-metrics-list');
     metrics.innerHTML = samples.length
       ? '<table><thead><tr><th>Fuente</th><th>Métrica</th><th>Valor</th><th>Fecha</th></tr></thead><tbody>' +
         samples.map(function (sample) {
@@ -1717,6 +1994,8 @@ async function loadSocDiscovery() {
             auth.escapeHtml(auth.formatDate(sample.created_at)) + '</td></tr>';
         }).join('') + '</tbody></table>'
       : '<p class="empty">Sin métricas recientes.</p>';
+  } catch (error) {
+    showLoadError(metrics, error, 'No se pudieron cargar las métricas recientes.');
   }
 }
 
@@ -1724,7 +2003,10 @@ async function loadSocHunts() {
   const list = document.getElementById('soc-hunts-list');
   if (!list) return;
   const res = await auth.authFetch('/api/hunts/saved');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(list, new Error(await auth.readError(res, 'No se pudieron cargar las hipótesis.')), 'No se pudieron cargar las hipótesis.');
+    return;
+  }
   const hunts = await res.json();
   list.innerHTML = hunts.length
     ? '<table><thead><tr><th>Nombre</th><th>Frecuencia</th><th>Activo</th><th>Último resultado</th><th>Acciones</th></tr></thead><tbody>' +
@@ -1778,7 +2060,10 @@ async function loadSocFeeds() {
   const list = document.getElementById('soc-feeds-list');
   if (!list) return;
   const res = await auth.authFetch('/api/threat-intel/feeds');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(list, new Error(await auth.readError(res, 'No se pudieron cargar los feeds.')), 'No se pudieron cargar los feeds.');
+    return;
+  }
   const feeds = await res.json();
   list.innerHTML = feeds.length
     ? '<table><thead><tr><th>Nombre</th><th>Tipo</th><th>Estado</th><th>Última ejecución</th><th>Acciones</th></tr></thead><tbody>' +
@@ -1827,136 +2112,194 @@ async function loadSocFeeds() {
 async function loadSocPlaybooks() {
   const list = document.getElementById('soc-playbooks-list');
   if (!list) return;
-  const res = await auth.authFetch('/api/playbooks');
-  if (!res.ok) return;
-  const playbooks = await res.json();
-  list.innerHTML = playbooks.length
-    ? '<table><thead><tr><th>Nombre</th><th>Disparador</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
-      playbooks.map(function (pb) {
-        const stepNames = (pb.steps || []).map(function (step) {
-          return step.requires_approval ? step.action + ' (aprobación)' : step.action;
-        }).join(', ');
-        const actions = canSocWrite()
-          ? '<button type="button" class="secondary" data-run-playbook="' + auth.escapeHtml(pb.id) + '">Ejecutar ahora</button> ' +
-            '<button type="button" class="secondary" data-delete-playbook="' + auth.escapeHtml(pb.id) + '">Eliminar</button>'
-          : 'solo lectura';
-        return '<tr><td>' + auth.escapeHtml(pb.name) + '</td><td>' + auth.escapeHtml(pb.trigger_event) +
-          '</td><td>' + (pb.enabled ? 'activo' : 'inactivo') + '</td><td>' + auth.escapeHtml(stepNames) + '</td><td>' +
-          actions + '</td></tr>';
-      }).join('') + '</tbody></table>'
-    : '<p class="empty">Sin playbooks.</p>';
-  list.querySelectorAll('[data-run-playbook]').forEach(function (button) {
-    button.onclick = async function () {
+  setLoading(list, 'Cargando playbooks...');
+  try {
+    const res = await auth.authFetch('/api/playbooks');
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar los playbooks.'));
+    const playbooks = await res.json();
+    list.innerHTML = playbooks.length
+      ? '<table><thead><tr><th>Nombre</th><th>Disparador</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
+        playbooks.map(function (pb) {
+          const stepNames = (pb.steps || []).map(function (step) {
+            return step.action + (step.requires_approval ? ' (aprobación)' : '') +
+              (step.when ? ' si ' + JSON.stringify(step.when) : '');
+          }).join(', ');
+          const actions = canSocWrite()
+            ? '<button type="button" class="secondary" data-dryrun-playbook="' + auth.escapeHtml(pb.id) + '">Simular</button> ' +
+              '<button type="button" class="secondary" data-run-playbook="' + auth.escapeHtml(pb.id) + '">Ejecutar ahora</button> ' +
+              '<button type="button" class="secondary" data-delete-playbook="' + auth.escapeHtml(pb.id) + '">Eliminar</button>'
+            : 'solo lectura';
+          return '<tr><td>' + auth.escapeHtml(pb.name) + '</td><td>' + auth.escapeHtml(pb.trigger_event) +
+            '</td><td>' + (pb.enabled ? 'activo' : 'inactivo') + '</td><td>' + auth.escapeHtml(stepNames) + '</td><td>' +
+            actions + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin playbooks.</p>';
+
+    const incidentInput = document.getElementById('soc-playbook-incident');
+    const dryResult = document.getElementById('soc-playbook-dryrun-result');
+    const runPlaybook = async function (button, dryRun) {
+      const incidentId = incidentInput ? incidentInput.value.trim() : '';
+      const payload = {};
+      if (incidentId) payload.incident_id = incidentId;
+      if (dryRun) payload.dry_run = true;
+      button.disabled = true;
       try {
-        const res = await auth.authFetch('/api/playbooks/' + encodeURIComponent(button.getAttribute('data-run-playbook')) + '/run', {
-          method: 'POST', body: '{}'
+        const res = await auth.authFetch('/api/playbooks/' +
+          encodeURIComponent(button.getAttribute(dryRun ? 'data-dryrun-playbook' : 'data-run-playbook')) + '/run', {
+          method: 'POST', body: JSON.stringify(payload)
         });
-        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo ejecutar el playbook.'));
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo ' + (dryRun ? 'simular' : 'ejecutar') + ' el playbook.'));
         const data = await res.json();
-        socMessage('soc-playbook-message', 'Ejecución ' + data.id + ': ' + data.status + '.', 'success');
-        await loadSocPlaybookRuns();
+        if (dryRun) {
+          const steps = (data.results || []).map(function (step) {
+            return 'paso ' + (Number(step.index) + 1) + ' ' + step.action + ': ' + step.status +
+              (step.reason ? ' (' + step.reason + ')' : '');
+          });
+          if (dryResult) {
+            dryResult.innerHTML = '<p class="success">Simulación de ' +
+              auth.escapeHtml(data.playbook_name || data.playbook_id) +
+              (data.incident_id ? ' sobre ' + auth.escapeHtml(data.incident_id) : ' sin incidente') +
+              ': se ejecutarían ' + auth.escapeHtml(data.would_run) +
+              ', requieren aprobación ' + auth.escapeHtml(data.would_require_approval) +
+              ', omitidos ' + auth.escapeHtml(data.skipped) + '.</p>' +
+              (steps.length ? '<p class="small">' + auth.escapeHtml(steps.join(' · ')) + '</p>' : '');
+          }
+          socMessage('soc-playbook-message', 'Simulación completada sin persistir cambios.', 'success');
+        } else {
+          socMessage('soc-playbook-message', 'Ejecución ' + data.id + ': ' + data.status + '.', 'success');
+          await loadSocPlaybookRuns();
+        }
       } catch (error) {
+        if (dryRun && dryResult) {
+          dryResult.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudo simular el playbook.') + '</p>';
+        }
         socMessage('soc-playbook-message', error.message || 'Error', 'error');
+      } finally {
+        button.disabled = false;
       }
     };
-  });
-  list.querySelectorAll('[data-delete-playbook]').forEach(function (button) {
-    button.onclick = async function () {
-      try {
-        const res = await auth.authFetch('/api/playbooks/' + encodeURIComponent(button.getAttribute('data-delete-playbook')), {
-          method: 'DELETE'
-        });
-        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el playbook.'));
-        await loadSocPlaybooks();
-      } catch (error) {
-        socMessage('soc-playbook-message', error.message || 'Error', 'error');
-      }
-    };
-  });
-  await loadSocPlaybookRuns();
+    list.querySelectorAll('[data-dryrun-playbook]').forEach(function (button) {
+      button.onclick = function () { runPlaybook(button, true); };
+    });
+    list.querySelectorAll('[data-run-playbook]').forEach(function (button) {
+      button.onclick = function () { runPlaybook(button, false); };
+    });
+    list.querySelectorAll('[data-delete-playbook]').forEach(function (button) {
+      button.onclick = async function () {
+        try {
+          const res = await auth.authFetch('/api/playbooks/' + encodeURIComponent(button.getAttribute('data-delete-playbook')), {
+            method: 'DELETE'
+          });
+          if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo eliminar el playbook.'));
+          await loadSocPlaybooks();
+        } catch (error) {
+          socMessage('soc-playbook-message', error.message || 'Error', 'error');
+        }
+      };
+    });
+    await loadSocPlaybookRuns();
+  } catch (error) {
+    showLoadError(list, error, 'No se pudieron cargar los playbooks.');
+  }
 }
 
 async function loadSocPlaybookRuns() {
   const list = document.getElementById('soc-playbook-runs');
   if (!list) return;
-  const res = await auth.authFetch('/api/playbooks/runs');
-  if (!res.ok) return;
-  const runs = await res.json();
-  list.innerHTML = runs.length
-    ? '<table><thead><tr><th>Ejecución</th><th>Incidente</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
-      runs.map(function (run) {
-        const steps = (run.results || []).map(function (step) {
-          const attempts = step.attempts ? ' (' + step.attempts + ' intento' + (step.attempts > 1 ? 's' : '') + ')' : '';
-          return step.action + ': ' + step.status + attempts;
-        }).join(', ');
-        let actions = '';
-        if (run.status === 'awaiting_approval') {
-          actions = canSocApprove()
-            ? '<button type="button" data-approve-run="' + auth.escapeHtml(run.id) + '">Aprobar</button> ' +
-              '<button type="button" class="secondary" data-reject-run="' + auth.escapeHtml(run.id) + '">Rechazar</button>'
-            : 'pendiente de aprobación';
-        }
-        const rollbackSummary = (run.rollback_results || []).map(function (item) {
-          return (item.rollback_action || item.action) + ': ' + item.status;
-        }).join(', ');
-        if (rollbackSummary) {
-          actions += (actions ? ' ' : '') + '<span class="small">Rollback: ' + auth.escapeHtml(rollbackSummary) + '</span>';
-        }
-        if (canSocApprove() && ['completed', 'failed', 'rejected'].indexOf(run.status) >= 0) {
-          actions += (actions ? ' ' : '') +
-            '<button type="button" class="secondary" data-rollback-run="' + auth.escapeHtml(run.id) + '">Revertir acciones</button>';
-        }
-        if (run.status === 'rolled_back' && !rollbackSummary) {
-          actions = 'revertida';
-        }
-        return '<tr><td>' + auth.escapeHtml(run.id) + '</td><td>' + auth.escapeHtml(run.incident_id || '') +
-          '</td><td>' + auth.escapeHtml(run.status) + '</td><td>' + auth.escapeHtml(steps) + '</td><td>' + actions + '</td></tr>';
-      }).join('') + '</tbody></table>'
-    : '<p class="empty">Sin ejecuciones.</p>';
-  const act = async function (runId, action) {
-    try {
-      const res = await auth.authFetch('/api/playbooks/runs/' + encodeURIComponent(runId) + '/' + action, {
-        method: 'POST', body: '{}'
-      });
-      if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo actualizar la ejecución.'));
-      await loadSocPlaybookRuns();
-    } catch (error) {
-      socMessage('soc-playbook-message', error.message || 'Error', 'error');
-    }
-  };
-  list.querySelectorAll('[data-approve-run]').forEach(function (button) {
-    button.onclick = function () { act(button.getAttribute('data-approve-run'), 'approve'); };
-  });
-  list.querySelectorAll('[data-reject-run]').forEach(function (button) {
-    button.onclick = function () { act(button.getAttribute('data-reject-run'), 'reject'); };
-  });
-  list.querySelectorAll('[data-rollback-run]').forEach(function (button) {
-    button.onclick = async function () {
+  setLoading(list, 'Cargando ejecuciones...');
+  try {
+    const res = await auth.authFetch('/api/playbooks/runs');
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar las ejecuciones.'));
+    const runs = await res.json();
+    list.innerHTML = runs.length
+      ? '<table><thead><tr><th>Ejecución</th><th>Incidente</th><th>Estado</th><th>Pasos</th><th>Acciones</th></tr></thead><tbody>' +
+        runs.map(function (run) {
+          const steps = (run.results || []).map(function (step) {
+            const attempts = step.attempts ? ' (' + step.attempts + ' intento' + (step.attempts > 1 ? 's' : '') + ')' : '';
+            const reason = step.reason ? ' [' + step.reason + ']' : '';
+            return step.action + ': ' + step.status + attempts + reason;
+          }).join(', ');
+          let actions = '';
+          if (run.status === 'awaiting_approval') {
+            actions = canSocApprove()
+              ? '<button type="button" data-approve-run="' + auth.escapeHtml(run.id) + '">Aprobar</button> ' +
+                '<button type="button" class="secondary" data-reject-run="' + auth.escapeHtml(run.id) + '">Rechazar</button>'
+              : 'pendiente de aprobación';
+            if (canSocWrite()) {
+              actions += (actions ? ' ' : '') +
+                '<button type="button" class="secondary" data-cancel-run="' + auth.escapeHtml(run.id) + '">Cancelar</button>';
+            }
+          }
+          const rollbackSummary = (run.rollback_results || []).map(function (item) {
+            return (item.rollback_action || item.action) + ': ' + item.status;
+          }).join(', ');
+          if (rollbackSummary) {
+            actions += (actions ? ' ' : '') + '<span class="small">Rollback: ' + auth.escapeHtml(rollbackSummary) + '</span>';
+          }
+          if (canSocApprove() && ['completed', 'failed', 'rejected'].indexOf(run.status) >= 0) {
+            actions += (actions ? ' ' : '') +
+              '<button type="button" class="secondary" data-rollback-run="' + auth.escapeHtml(run.id) + '">Revertir acciones</button>';
+          }
+          if (run.status === 'rolled_back' && !rollbackSummary) {
+            actions = 'revertida';
+          }
+          return '<tr><td>' + auth.escapeHtml(run.id) + '</td><td>' + auth.escapeHtml(run.incident_id || '') +
+            '</td><td>' + auth.escapeHtml(run.status) + '</td><td>' + auth.escapeHtml(steps) + '</td><td>' + actions + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin ejecuciones.</p>';
+    const act = async function (runId, action) {
       try {
-        const res = await auth.authFetch('/api/playbooks/runs/' +
-          encodeURIComponent(button.getAttribute('data-rollback-run')) + '/rollback', {
+        const res = await auth.authFetch('/api/playbooks/runs/' + encodeURIComponent(runId) + '/' + action, {
           method: 'POST', body: '{}'
         });
-        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo revertir la ejecución.'));
-        const data = await res.json();
-        const applied = (data.rollback_results || []).filter(function (item) { return item.status === 'completed'; }).length;
-        const skipped = (data.rollback_results || []).filter(function (item) { return item.status === 'skipped'; }).length;
-        const failed = (data.rollback_results || []).filter(function (item) { return item.status === 'failed'; }).length;
-        socMessage('soc-playbook-message', 'Rollback aplicado: ' + applied + ' reversibles, ' +
-          skipped + ' omitidos, ' + failed + ' fallidos.', failed ? 'error' : 'success');
+        if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo actualizar la ejecución.'));
         await loadSocPlaybookRuns();
       } catch (error) {
         socMessage('soc-playbook-message', error.message || 'Error', 'error');
       }
     };
-  });
+    list.querySelectorAll('[data-approve-run]').forEach(function (button) {
+      button.onclick = function () { act(button.getAttribute('data-approve-run'), 'approve'); };
+    });
+    list.querySelectorAll('[data-reject-run]').forEach(function (button) {
+      button.onclick = function () { act(button.getAttribute('data-reject-run'), 'reject'); };
+    });
+    list.querySelectorAll('[data-cancel-run]').forEach(function (button) {
+      button.onclick = function () { act(button.getAttribute('data-cancel-run'), 'cancel'); };
+    });
+    list.querySelectorAll('[data-rollback-run]').forEach(function (button) {
+      button.onclick = async function () {
+        try {
+          const res = await auth.authFetch('/api/playbooks/runs/' +
+            encodeURIComponent(button.getAttribute('data-rollback-run')) + '/rollback', {
+            method: 'POST', body: '{}'
+          });
+          if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo revertir la ejecución.'));
+          const data = await res.json();
+          const applied = (data.rollback_results || []).filter(function (item) { return item.status === 'completed'; }).length;
+          const skipped = (data.rollback_results || []).filter(function (item) { return item.status === 'skipped'; }).length;
+          const failed = (data.rollback_results || []).filter(function (item) { return item.status === 'failed'; }).length;
+          socMessage('soc-playbook-message', 'Rollback aplicado: ' + applied + ' reversibles, ' +
+            skipped + ' omitidos, ' + failed + ' fallidos.', failed ? 'error' : 'success');
+          await loadSocPlaybookRuns();
+        } catch (error) {
+          socMessage('soc-playbook-message', error.message || 'Error', 'error');
+        }
+      };
+    });
+  } catch (error) {
+    showLoadError(list, error, 'No se pudieron cargar las ejecuciones.');
+  }
 }
 
 async function loadSocForensics() {
   const list = document.getElementById('soc-forensics-list');
   if (!list) return;
   const res = await auth.authFetch('/api/forensics');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(list, new Error(await auth.readError(res, 'No se pudieron cargar las recolecciones forenses.')), 'No se pudieron cargar las recolecciones forenses.');
+    return;
+  }
   const collections = await res.json();
   list.innerHTML = collections.length
     ? '<table><thead><tr><th>Recolección</th><th>Incidente</th><th>Estado</th><th>SHA-256</th><th>Acciones</th></tr></thead><tbody>' +
@@ -2069,6 +2412,7 @@ async function loadSocCollectors() {
   if (status) {
     try {
       const res = await auth.authFetch('/api/collectors/status');
+      if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo cargar el estado de colectores.'));
       if (res.ok) {
         const c = await res.json();
         status.textContent = 'Listener NetFlow: ' +
@@ -2082,7 +2426,10 @@ async function loadSocCollectors() {
           ' · Bindings Syslog: ' + c.syslog_bindings +
           ' · Eventos Syslog 24h: ' + c.syslog_events_24h;
       }
-    } catch (_error) {}
+    } catch (error) {
+      status.textContent = (error && error.message) || 'No se pudo cargar el estado de colectores.';
+      status.className = 'small error';
+    }
   }
   await Promise.allSettled([loadSocScans(), loadSocSnmp(), loadSocNetflow(), loadSocSyslog()]);
 }
@@ -2091,7 +2438,10 @@ async function loadSocScans() {
   const list = document.getElementById('soc-scans-list');
   if (!list) return;
   const res = await auth.authFetch('/api/discovery/scans');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(list, new Error(await auth.readError(res, 'No se pudieron cargar los escaneos.')), 'No se pudieron cargar los escaneos.');
+    return;
+  }
   const scans = await res.json();
   list.innerHTML = scans.length
     ? '<table><thead><tr><th>Escaneo</th><th>CIDR</th><th>Estado</th><th>Hosts</th><th>Hallados</th><th>Fecha</th></tr></thead><tbody>' +
@@ -2110,7 +2460,10 @@ async function loadSocSnmp() {
   const list = document.getElementById('soc-snmp-list');
   if (!list) return;
   const res = await auth.authFetch('/api/collectors/snmp');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(list, new Error(await auth.readError(res, 'No se pudieron cargar los objetivos SNMP.')), 'No se pudieron cargar los objetivos SNMP.');
+    return;
+  }
   const targets = await res.json();
   list.innerHTML = targets.length
     ? '<table><thead><tr><th>Nombre</th><th>Host</th><th>Intervalo</th><th>Último estado</th><th>Acciones</th></tr></thead><tbody>' +
@@ -2167,7 +2520,10 @@ async function loadSocNetflow() {
   const list = document.getElementById('soc-netflow-list');
   if (!list) return;
   const res = await auth.authFetch('/api/collectors/netflow/bindings');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(list, new Error(await auth.readError(res, 'No se pudieron cargar los bindings NetFlow.')), 'No se pudieron cargar los bindings NetFlow.');
+    return;
+  }
   const bindings = await res.json();
   list.innerHTML = bindings.length
     ? '<table><thead><tr><th>Nombre</th><th>IP exportadora</th><th>Creado</th><th>Acciones</th></tr></thead><tbody>' +
@@ -2200,7 +2556,10 @@ async function loadSocSyslog() {
   const list = document.getElementById('soc-syslog-list');
   if (!list) return;
   const res = await auth.authFetch('/api/collectors/syslog/bindings');
-  if (!res.ok) return;
+  if (!res.ok) {
+    showLoadError(list, new Error(await auth.readError(res, 'No se pudieron cargar los bindings Syslog.')), 'No se pudieron cargar los bindings Syslog.');
+    return;
+  }
   const bindings = await res.json();
   list.innerHTML = bindings.length
     ? '<table><thead><tr><th>Nombre</th><th>IP exportadora</th><th>Creado</th><th>Acciones</th></tr></thead><tbody>' +
@@ -2230,9 +2589,11 @@ async function loadSocSyslog() {
 }
 
 async function loadSocPanelOverview() {
-  const res = await auth.authFetch('/api/monitoring/overview');
-  if (!res.ok) return;
-  const o = await res.json();
+  const target = document.getElementById('soc-overview');
+  try {
+    const res = await auth.authFetch('/api/monitoring/overview');
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo cargar el resumen SOC.'));
+    const o = await res.json();
   document.getElementById('soc-overview').innerHTML =
     '<p><strong>Activos:</strong> ' + o.assets_total + ' (online ' + o.assets_online +
     ', offline ' + o.assets_offline + ', aislados ' + o.assets_isolated + ')</p>' +
@@ -2245,6 +2606,9 @@ async function loadSocPanelOverview() {
     '<p><strong>Monitores:</strong> ' + ((o.monitors || []).map(function (m) {
       return auth.escapeHtml(m.name + ': ' + m.status);
     }).join(', ') || 'ninguno') + '</p>';
+  } catch (error) {
+    showLoadError(target, error, 'No se pudo cargar el resumen SOC.');
+  }
 }
 
 async function loadSocPanel() {
@@ -2253,7 +2617,9 @@ async function loadSocPanel() {
   setupSocActions();
   try {
     const assetsRes = await auth.authFetch('/api/assets');
-    if (assetsRes.ok) {
+    if (!assetsRes.ok) {
+      showLoadError(document.getElementById('soc-assets-list'), new Error(await auth.readError(assetsRes, 'No se pudieron cargar los activos.')), 'No se pudieron cargar los activos.');
+    } else {
       const assets = await assetsRes.json();
       document.getElementById('soc-assets-list').innerHTML = assets.length
         ? '<table><thead><tr><th>Host</th><th>IP</th><th>SO</th><th>Criticidad</th><th>Estado</th><th>Aislado</th></tr></thead><tbody>' +
@@ -2264,7 +2630,9 @@ async function loadSocPanel() {
           }).join('') + '</tbody></table>'
         : '<p class="empty">Sin activos registrados.</p>';
     }
-  } catch (_error) {}
+  } catch (error) {
+    showLoadError(document.getElementById('soc-assets-list'), error, 'No se pudieron cargar los activos.');
+  }
   await Promise.allSettled([
     loadSocPanelOverview(),
     loadSocHardening(),

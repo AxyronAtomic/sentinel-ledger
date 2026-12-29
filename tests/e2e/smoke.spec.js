@@ -17,4 +17,12 @@ test('login, búsqueda de incidentes, detalle y portal admin', async ({ page }) 
   await page.goto('/portal');
   await expect(page.locator('#analytics-overview')).toContainText('Decisiones');
   await expect(page.locator('#reports-section')).toBeVisible();
+  await expect(page.locator('#soc-sigma-backtest-form')).toBeVisible();
+  await page.fill('#soc-sigma-yaml', "title: Smoke\nlogsource:\n  category: process_creation\ndetection:\n  selection:\n    CommandLine|contains: smoke\n  condition: selection\nlevel: low");
+  await page.click('#soc-sigma-backtest-submit');
+  await expect(page.locator('#soc-sigma-backtest-results')).toContainText('Eventos analizados');
+  await expect(page.locator('#jobs-section')).toBeVisible();
+  await expect(page.locator('#jobs-summary')).toContainText('Total:');
+  await expect(page.locator('#soc-playbook-incident')).toBeVisible();
+  await expect(page.locator('#soc-playbook-dryrun-result')).toBeVisible();
 });
