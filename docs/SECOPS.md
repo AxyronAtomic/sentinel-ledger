@@ -106,6 +106,10 @@
 - Historial: `GET /api/playbooks/runs` (filtros `incident_id`, `playbook_id`).
 - La UI del portal incluye editor visual de pasos (acción, argumentos y reintentos, con JSON avanzado como alternativa) y botón de rollback en ejecuciones.
 
+## 11.1 Observabilidad de jobs en segundo plano
+- `GET /api/jobs/summary` (solo administradores) devuelve totales por estado y tipo, `due_pending`, `stalled_running` (running sin actualizar >15 min), `failures_24h`, `oldest_pending_at` y los 10 fallos recientes con `last_error`.
+- `POST /api/jobs/:id/retry` (solo administradores) reencola un job en estado `failed` con `attempts=0`, `run_at=NOW()` y limpia `last_error`; los jobs no fallidos se rechazan. El worker reintenta automáticamente hasta 3 intentos antes de pasar a `failed`.
+
 ## Límites honestos y seguridad
 - El agente es un contrato HTTP; Sentinel Ledger no instala ni modifica por sí solo el firewall del sistema operativo ni aísla hardware: ejecuta el comando en el agente/EDR conectado. `scripts/sentinel-agent.sh` simula por defecto y requiere `SENTINEL_AGENT_LIVE=1` para acciones reales.
 - El bloqueo de IP es a nivel de API; las IPs privadas/loopback nunca se bloquean automáticamente (tampoco en playbooks).

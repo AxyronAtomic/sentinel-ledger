@@ -292,7 +292,7 @@ Variables nuevas documentadas en `.env.example` y `docker-compose.yml`.
 - **Notificaciones**: canales Slack, Teams y correo (`/api/notification-channels`) con prueba y entregas registradas.
 - **SSO/SCIM completos**: mapeo de grupos a roles, JIT (`OIDC_AUTO_PROVISION`) y SCIM Groups (`/scim/v2/Groups`).
 - **Almacenamiento**: adjuntos locales o S3/MinIO con firma AWS SigV4.
-- **Cola de trabajos**: tabla `jobs`, worker dedicado y procesamiento desacoplado de exportaciones, webhooks, limpieza y reportes.
+- **Cola de trabajos**: tabla `jobs`, worker dedicado y procesamiento desacoplado de exportaciones, webhooks, limpieza, reportes, escaneos, feeds y polls; resumen de salud en `GET /api/jobs/summary` y reintento manual de fallidos en `POST /api/jobs/:id/retry`.
 - **Búsqueda vectorial/RAG**: `LLM_EMBEDDING_MODEL`, `POST /api/search/reindex`, `/api/search?mode=semantic`, `/api/incidents/:id/related` y `/api/incidents/:id/analysis/rag`.
 - **Facturación avanzada**: `BILLING_CURRENCY`, `STRIPE_AUTOMATIC_TAX`, `POST /api/billing/seats`, PDF en `GET /api/invoices/:id/pdf`.
 - **Caso y aprobaciones**: `POST /api/incidents/:id/proposals` con `required_approvals`, plantillas `/api/case-templates`, SLA `GET /api/sla/overdue`.

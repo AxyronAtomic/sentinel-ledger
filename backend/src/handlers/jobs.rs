@@ -3,9 +3,14 @@ use crate::{
     error::{AppError, AppResult},
     AppState,
 };
-use axum::{extract::State, Extension, Json};
+use axum::{
+    extract::{Path, State},
+    Extension, Json,
+};
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 
 pub async fn enqueue(pool: &PgPool, job_type: &str, payload: Value) -> AppResult<i64> {
     let id: i64 =
@@ -149,19 +154,138 @@ pub async fn list_jobs(
         String,
         i32,
         Option<String>,
-        chrono::DateTime<chrono::Utc>,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        DateTime<Utc>,
     )> = sqlx::query_as(
-        "SELECT id, job_type, status, attempts, last_error, created_at
+        "SELECT id, job_type, status, attempts, last_error, run_at, created_at, updated_at
              FROM jobs ORDER BY id DESC LIMIT 50",
     )
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, job_type, status, attempts, last_error, created_at)| {
-                json!({"id": id, "job_type": job_type, "status": status, "attempts": attempts,
-                       "last_error": last_error, "created_at": created_at})
-            })
+            .map(
+                |(id, job_type, status, attempts, last_error, run_at, created_at, updated_at)| {
+                    json!({"id": id, "job_type": job_type, "status": status, "attempts": attempts,
+                       "last_error": last_error, "run_at": run_at,
+                       "created_at": created_at, "updated_at": updated_at})
+                },
+            )
             .collect(),
+    ))
+}
+
+pub async fn jobs_summary(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Value>> {
+    if !tenant.can_manage_company() {
+        return Err(AppError::forbidden("se requiere rol administrador"));
+    }
+    let grouped: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT job_type, status, COUNT(*)::bigint
+         FROM jobs GROUP BY job_type, status ORDER BY job_type, status",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut by_type: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
+    let mut by_status: BTreeMap<String, i64> = BTreeMap::new();
+    let mut total = 0i64;
+    for (job_type, status, count) in grouped {
+        total += count;
+        *by_status.entry(status.clone()).or_insert(0) += count;
+        let entry = by_type.entry(job_type).or_default();
+        entry.insert(status, json!(count));
+    }
+    let due_pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'pending' AND run_at <= NOW()",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let stalled_running: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM jobs
+         WHERE status = 'running' AND updated_at < NOW() - INTERVAL '15 minutes'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let failures_24h: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM jobs
+         WHERE status = 'failed' AND updated_at >= NOW() - INTERVAL '24 hours'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let oldest_pending_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT MIN(created_at) FROM jobs WHERE status = 'pending'")
+            .fetch_one(&state.pool)
+            .await?;
+    let recent_failures: Vec<(i64, String, i32, Option<String>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id, job_type, attempts, last_error, updated_at
+             FROM jobs WHERE status = 'failed'
+             ORDER BY updated_at DESC LIMIT 10",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let recent_failures: Vec<Value> = recent_failures
+        .into_iter()
+        .map(|(id, job_type, attempts, last_error, updated_at)| {
+            json!({"id": id, "job_type": job_type, "attempts": attempts,
+                   "last_error": last_error, "updated_at": updated_at})
+        })
+        .collect();
+    Ok(Json(json!({
+        "total": total,
+        "by_status": by_status,
+        "by_type": by_type,
+        "due_pending": due_pending,
+        "stalled_running": stalled_running,
+        "failures_24h": failures_24h,
+        "oldest_pending_at": oldest_pending_at,
+        "recent_failures": recent_failures
+    })))
+}
+
+pub async fn retry_job(
+    Path(job_id): Path<i64>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Value>> {
+    if !tenant.can_manage_company() {
+        return Err(AppError::forbidden("se requiere rol administrador"));
+    }
+    let retried: Option<(i64, String, String)> = sqlx::query_as(
+        "UPDATE jobs
+         SET status = 'pending', attempts = 0, last_error = NULL,
+             run_at = NOW(), updated_at = NOW()
+         WHERE id = $1 AND status = 'failed'
+         RETURNING id, job_type, status",
+    )
+    .bind(job_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((id, job_type, status)) = retried else {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM jobs WHERE id = $1)")
+            .bind(job_id)
+            .fetch_one(&state.pool)
+            .await?;
+        if !exists {
+            return Err(AppError::not_found("job no encontrado"));
+        }
+        return Err(AppError::bad_request(
+            "solo se pueden reintentar jobs en estado failed",
+        ));
+    };
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "jobs.retried",
+        "job",
+        &job_id.to_string(),
+        json!({"job_type": job_type}),
+    )
+    .await;
+    Ok(Json(
+        json!({"id": id, "job_type": job_type, "status": status, "attempts": 0}),
     ))
 }

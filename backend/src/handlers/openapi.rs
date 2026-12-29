@@ -599,6 +599,14 @@ pub async fn openapi_json() -> Json<Value> {
         true,
     );
     add("/api/ueba/analyze", "post", "Generar incidentes UEBA", true);
+    add("/api/jobs", "get", "Listar jobs en segundo plano", true);
+    add("/api/jobs/summary", "get", "Resumen y salud de jobs", true);
+    add(
+        "/api/jobs/:id/retry",
+        "post",
+        "Reintentar job fallido",
+        true,
+    );
     add("/api/playbooks", "get", "Listar playbooks SOAR", true);
     add("/api/playbooks", "post", "Crear playbook SOAR", true);
     add("/api/playbooks/:id", "patch", "Actualizar playbook", true);

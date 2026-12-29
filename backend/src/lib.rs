@@ -446,6 +446,8 @@ pub fn app(state: AppState) -> Router {
             post(reports::run_schedule_now),
         )
         .route("/api/jobs", get(jobs::list_jobs))
+        .route("/api/jobs/summary", get(jobs::jobs_summary))
+        .route("/api/jobs/:id/retry", post(jobs::retry_job))
         .route("/api/context", get(portal::get_context))
         .route("/api/catalog", get(catalog::get_catalog))
         .route("/api/subscriptions", get(subscriptions::list_subscriptions))

@@ -5096,6 +5096,92 @@ async fn reports_audit_export_and_job_queue_work() {
         .unwrap()
         .iter()
         .any(|job| job["job_type"] == "maintenance.cleanup" && job["status"] == "done"));
+
+    // Observabilidad de jobs: resumen, fallos recientes y reintento manual.
+    let failed_job =
+        backend::handlers::jobs::enqueue(&state_ref.pool, "maintenance.cleanup", json!({}))
+            .await
+            .unwrap();
+    sqlx::query(
+        "UPDATE jobs SET status = 'failed', attempts = 3, last_error = 'fallo de prueba'
+         WHERE id = $1",
+    )
+    .bind(failed_job)
+    .execute(&state_ref.pool)
+    .await
+    .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/jobs/summary", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/jobs/summary", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let summary = json_body(res).await;
+    assert!(summary["total"].as_i64().unwrap() >= 2);
+    assert!(summary["by_status"]["failed"].as_i64().unwrap() >= 1);
+    assert!(
+        summary["by_type"]["maintenance.cleanup"]["done"]
+            .as_i64()
+            .unwrap()
+            >= 1
+    );
+    assert!(summary["failures_24h"].as_i64().unwrap() >= 1);
+    assert!(summary["recent_failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|job| job["id"] == failed_job && job["last_error"] == "fallo de prueba"));
+    assert!(summary.get("stalled_running").is_some());
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/jobs/{failed_job}/retry"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let retried = json_body(res).await;
+    assert_eq!(retried["status"], "pending");
+    assert_eq!(retried["attempts"], 0);
+    let db_state: (String, i32, Option<String>) =
+        sqlx::query_as("SELECT status, attempts, last_error FROM jobs WHERE id = $1")
+            .bind(failed_job)
+            .fetch_one(&state_ref.pool)
+            .await
+            .unwrap();
+    assert_eq!(db_state.0, "pending");
+    assert_eq!(db_state.1, 0);
+    assert!(db_state.2.is_none());
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            &format!("/api/jobs/{failed_job}/retry"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/jobs/999999999/retry",
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
