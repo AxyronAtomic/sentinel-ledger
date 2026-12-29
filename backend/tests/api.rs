@@ -9160,3 +9160,403 @@ async fn collectors_snmpv3_sflow_and_snmp_traps_are_tenant_bound() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn forensic_sealing_fails_closed_in_production_and_verifies_sealed_objects() {
+    use hmac::{Hmac, Mac};
+    use sha2::{Digest, Sha256};
+    type HmacSha256 = Hmac<Sha256>;
+
+    let artifacts = json!([{"type": "process_list", "data": ["pid 1 init"]}]);
+    let artifact_bytes = serde_json::to_vec(&artifacts).unwrap();
+    let artifacts_hash = hex::encode(Sha256::digest(&artifact_bytes));
+
+    // Producción sin FORENSIC_SEAL_KEY: el sellado debe fallar cerrado.
+    let mut prod_config = config_with(base_url());
+    prod_config.production = true;
+    prod_config.forensic_seal_key = None;
+    let prod_state = test_state_with(prod_config).await;
+    let prod_pool = prod_state.pool.clone();
+    let prod_app = app(prod_state);
+    let prod_signature = "hmac-sha256=test";
+    sqlx::query(
+        "INSERT INTO forensic_collections
+            (id, company_id, incident_id, status, artifacts, artifacts_hash, signature, completed_at)
+         VALUES ('FOR-PROD-1', 'ACME-001', 'INC-001', 'completed', $1, $2, $3, NOW())",
+    )
+    .bind(&artifacts)
+    .bind(&artifacts_hash)
+    .bind(prod_signature)
+    .execute(&prod_pool)
+    .await
+    .unwrap();
+    let res = prod_app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/forensics/FOR-PROD-1/seal",
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let seals: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM forensic_seals WHERE collection_id = 'FOR-PROD-1'",
+    )
+    .fetch_one(&prod_pool)
+    .await
+    .unwrap();
+    assert_eq!(seals, 0);
+
+    // Entorno de pruebas con FORENSIC_SEAL_KEY: sellar, verificar objeto y detectar manipulación.
+    let seal_key = "forensic_test_seal_key_0123456789abcdef";
+    let mut config = config_with(base_url());
+    config.forensic_seal_key = Some(seal_key.to_string());
+    let state = test_state_with(config).await;
+    let pool = state.pool.clone();
+    let jwt_secret = state.config.jwt_secret.clone();
+    let storage_dir = state.config.storage_dir.clone();
+    let app = app(state);
+
+    let mut mac = HmacSha256::new_from_slice(jwt_secret.as_bytes()).unwrap();
+    mac.update(&artifact_bytes);
+    let artifact_signature = format!("hmac-sha256={}", hex::encode(mac.finalize().into_bytes()));
+    sqlx::query(
+        "INSERT INTO forensic_collections
+            (id, company_id, incident_id, status, artifacts, artifacts_hash, signature, completed_at)
+         VALUES ('FOR-SEAL-1', 'ACME-001', 'INC-001', 'completed', $1, $2, $3, NOW())",
+    )
+    .bind(&artifacts)
+    .bind(&artifacts_hash)
+    .bind(&artifact_signature)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/forensics/FOR-SEAL-1/seal",
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let first_seal = json_body(res).await;
+    assert_eq!(first_seal["details"]["key_source"], "FORENSIC_SEAL_KEY");
+    let first_object_key = first_seal["object_key"].as_str().unwrap().to_string();
+    assert_eq!(first_seal["provider"], "local");
+
+    // Un segundo sello sobre la misma colección usa una clave de objeto distinta.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/forensics/FOR-SEAL-1/seal",
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let second_seal = json_body(res).await;
+    assert_ne!(second_seal["object_key"], first_seal["object_key"]);
+
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/forensics/FOR-SEAL-1/verify", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let verified = json_body(res).await;
+    assert_eq!(verified["intact"], true, "verify={verified}");
+    assert_eq!(verified["seals_valid"], true);
+    assert_eq!(verified["seals_checked"], 2);
+    assert!(verified["seals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|seal| seal["intact"] == true
+            && seal["hash_matches"] == true
+            && seal["hmac_valid"] == true));
+
+    // Manipular el objeto local sellado debe invalidar la verificación del sello.
+    let object_path = std::path::Path::new(&storage_dir).join(&first_object_key);
+    let mut perms = std::fs::metadata(&object_path).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&object_path, perms).unwrap();
+    }
+    let mut contents = std::fs::read(&object_path).unwrap();
+    contents.extend_from_slice(b" ");
+    std::fs::write(&object_path, contents).unwrap();
+    let res = app
+        .clone()
+        .oneshot(acme("GET", "/api/forensics/FOR-SEAL-1/verify", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let tampered = json_body(res).await;
+    assert_eq!(tampered["intact"], false);
+    assert_eq!(tampered["seals_valid"], false);
+    let bad_seal = tampered["seals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seal| seal["id"] == first_seal["id"])
+        .unwrap();
+    assert_eq!(bad_seal["intact"], false);
+    assert_eq!(bad_seal["hash_matches"], false);
+}
+
+#[tokio::test]
+async fn soar_cooperative_cancel_and_user_actions_with_rollback_work() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    let app = app(state);
+
+    // Usuario objetivo adicional para acciones disable_user / force_logout.
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, role, company_id, name, is_active)
+         VALUES ('USR-TARGET-1', 'target@acme.test', 'hash', 'lector', 'ACME-001', 'Target', TRUE)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Mock HTTP lento para mantener la ejecución en estado running.
+    let arrived = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let arrived_mock = arrived.clone();
+    let release_mock = release.clone();
+    let mock_app = Router::new().route(
+        "/hook",
+        axum::routing::post(move |_body: String| {
+            let arrived = arrived_mock.clone();
+            let release = release_mock.clone();
+            async move {
+                arrived.notify_one();
+                release.notified().await;
+                StatusCode::OK
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/notification-channels",
+            Some(json!({
+                "kind": "slack",
+                "destination": format!("http://{addr}/hook"),
+                "events": ["security.verdict"]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/playbooks",
+            Some(json!({
+                "name": "Cancelable en curso",
+                "trigger_event": "manual",
+                "conditions": {},
+                "steps": [
+                    {"action": "webhook", "args": {"event_type": "security.verdict"}},
+                    {"action": "tag_incident", "args": {"tags": ["should_not_run"]}}
+                ]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let cancel_playbook_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let app_run = app.clone();
+    let uri = format!("/api/playbooks/{cancel_playbook_id}/run");
+    let handle = tokio::spawn(async move {
+        app_run
+            .oneshot(acme("POST", &uri, Some(json!({"incident_id": "INC-001"}))))
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), arrived.notified())
+        .await
+        .expect("el webhook del playbook debió iniciar");
+    let run_id: String = sqlx::query_scalar(
+        "SELECT id FROM playbook_runs
+         WHERE company_id = 'ACME-001' AND playbook_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&cancel_playbook_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let run_status: String = sqlx::query_scalar("SELECT status FROM playbook_runs WHERE id = $1")
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(run_status, "running");
+
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            &format!("/api/playbooks/runs/{run_id}/cancel"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let request = json_body(res).await;
+    assert_eq!(request["status"], "cancelling");
+    assert_eq!(request["cancel_requested"], true);
+    let cancel_row: (bool, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT cancel_requested, cancel_requested_at FROM playbook_runs WHERE id = $1",
+    )
+    .bind(&run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(cancel_row.0);
+    assert!(cancel_row.1.is_some());
+
+    release.notify_one();
+    let finished = handle.await.unwrap();
+    assert_eq!(finished.status(), StatusCode::CREATED);
+    let finished_body = json_body(finished).await;
+    assert_eq!(finished_body["status"], "cancelled", "body={finished_body}");
+    assert!(finished_body["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|result| result["status"] == "cancelled" && result["reason"] == "run_cancelled"));
+    let tags: Vec<String> = sqlx::query_scalar("SELECT tags FROM incidents WHERE id = 'INC-001'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!tags.iter().any(|tag| tag == "should_not_run"));
+    let final_status: String = sqlx::query_scalar("SELECT status FROM playbook_runs WHERE id = $1")
+        .bind(&run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(final_status, "cancelled");
+
+    // Playbook con disable_user + force_logout (aprobaciones) y rollback.
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            "/api/playbooks",
+            Some(json!({
+                "name": "Acciones de usuario",
+                "trigger_event": "manual",
+                "conditions": {},
+                "steps": [
+                    {"action": "disable_user", "args": {"email": "target@acme.test"}},
+                    {"action": "force_logout", "args": {"user_id": "USR-TARGET-1"}},
+                    {"action": "tag_incident", "args": {"tags": ["user_action_done"]}}
+                ]
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let user_playbook_id = json_body(res).await["id"].as_str().unwrap().to_string();
+    let res = app
+        .clone()
+        .oneshot(acme(
+            "POST",
+            &format!("/api/playbooks/{user_playbook_id}/run"),
+            Some(json!({"incident_id": "INC-002"})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let run = json_body(res).await;
+    assert_eq!(run["status"], "awaiting_approval");
+    let user_run_id = run["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(acme_approver(
+            "POST",
+            &format!("/api/playbooks/runs/{user_run_id}/approve"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let approved = json_body(res).await;
+    assert_eq!(approved["status"], "awaiting_approval");
+    let active: bool = sqlx::query_scalar("SELECT is_active FROM users WHERE id = 'USR-TARGET-1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!active, "disable_user debe desactivar al usuario");
+
+    let res = app
+        .clone()
+        .oneshot(acme_approver(
+            "POST",
+            &format!("/api/playbooks/runs/{user_run_id}/approve"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let completed = json_body(res).await;
+    assert_eq!(completed["status"], "completed", "body={completed}");
+    assert_eq!(completed["results"][1]["result"]["sessions_revoked"], 0);
+    let tags: Vec<String> = sqlx::query_scalar("SELECT tags FROM incidents WHERE id = 'INC-002'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(tags.iter().any(|tag| tag == "user_action_done"));
+
+    let res = app
+        .clone()
+        .oneshot(acme_approver(
+            "POST",
+            &format!("/api/playbooks/runs/{user_run_id}/rollback"),
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let rolled = json_body(res).await;
+    assert_eq!(rolled["status"], "rolled_back");
+    let rollback = rolled["rollback_results"].as_array().unwrap();
+    assert!(rollback.iter().any(|item| item["action"] == "disable_user"
+        && item["rollback_action"] == "enable_user"
+        && item["status"] == "completed"));
+    assert!(rollback
+        .iter()
+        .any(|item| item["action"] == "force_logout" && item["status"] == "skipped"));
+    let active: bool = sqlx::query_scalar("SELECT is_active FROM users WHERE id = 'USR-TARGET-1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(active, "rollback de disable_user debe reactivar al usuario");
+    let tags: Vec<String> = sqlx::query_scalar("SELECT tags FROM incidents WHERE id = 'INC-002'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!tags.iter().any(|tag| tag == "user_action_done"));
+}

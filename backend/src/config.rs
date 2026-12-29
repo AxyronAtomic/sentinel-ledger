@@ -179,6 +179,20 @@ impl Config {
             _ => None,
         };
 
+        let forensic_seal_key = env::var("FORENSIC_SEAL_KEY")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        if production
+            && !forensic_seal_key
+                .as_deref()
+                .is_some_and(|key| key.len() >= 32)
+        {
+            return Err(
+                "FORENSIC_SEAL_KEY es obligatorio en producción (mínimo 32 caracteres)".to_string(),
+            );
+        }
+
         Ok(Self {
             production,
             environment,
@@ -273,10 +287,7 @@ impl Config {
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
-            forensic_seal_key: env::var("FORENSIC_SEAL_KEY")
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
+            forensic_seal_key,
             forensic_worm_retention_days: env::var("FORENSIC_WORM_RETENTION_DAYS")
                 .ok()
                 .and_then(|value| value.parse::<i64>().ok())
