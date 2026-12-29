@@ -11,3 +11,7 @@ pub async fn get_catalog(
 ) -> Json<Vec<CatalogProduct>> {
     Json(default_catalog())
 }
+
+pub async fn public_catalog() -> Json<Vec<CatalogProduct>> {
+    Json(default_catalog())
+}

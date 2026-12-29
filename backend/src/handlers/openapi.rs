@@ -740,6 +740,12 @@ pub async fn openapi_json() -> Json<Value> {
         true,
     );
     add("/api/catalog", "get", "Catálogo de planes", true);
+    add(
+        "/api/public/catalog",
+        "get",
+        "Catálogo público de planes",
+        false,
+    );
     Json(json!({
         "openapi": "3.0.3",
         "info": {

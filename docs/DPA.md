@@ -9,7 +9,7 @@
 
 ## Objeto y datos tratados
 
-El proveedor procesa datos de cuenta (nombre, email, rol), datos de incidentes, evidencias, decisiones, comentarios, adjuntos y registros de auditoría por cuenta del cliente, con la única finalidad de prestar el servicio.
+El proveedor procesa datos de cuenta (nombre, email, rol), datos de incidentes, evidencias, decisiones, comentarios, adjuntos, telemetría de agentes/colectores, artefactos forenses y registros de auditoría por cuenta del cliente, con la única finalidad de prestar el servicio.
 
 ## Finalidad y base
 
@@ -30,6 +30,8 @@ El cliente autoriza el uso de proveedores de infraestructura, base de datos, cor
 - Registro de auditoría exportable en CSV.
 - Copias de seguridad y restauración según política operativa del despliegue.
 - Aislamiento multiempresa por `company_id` en todas las consultas.
+- Agentes en modo simulación por defecto; las acciones reales requieren activación explícita (`SENTINEL_AGENT_LIVE=1`).
+- Sellado forense con clave HMAC dedicada en producción (`FORENSIC_SEAL_KEY`) y verificación de objetos sellados.
 
 ## Retención y eliminación
 

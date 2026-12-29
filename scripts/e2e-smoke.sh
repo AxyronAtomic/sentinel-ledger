@@ -8,6 +8,8 @@ trap 'rm -f "$JAR"' EXIT
 curl -sf "$BASE_URL/health" | python3 -c 'import sys,json; assert json.load(sys.stdin)["status"]=="ok"'
 curl -sf "$BASE_URL/login" | grep -q 'id="login-form"'
 curl -sf "$BASE_URL/comercial" | grep -q 'Sentinel'
+curl -sf "$BASE_URL/comercial" | grep -q 'commercial.js'
+curl -sf "$BASE_URL/api/public/catalog" | python3 -c 'import sys,json; data=json.load(sys.stdin); assert len(data)==3; assert data[0]["monthly_price_usd"]==99.0; assert all(item["publication_status"]=="vigente" for item in data)'
 curl -sf "$BASE_URL/static/styles.css" | grep -q 'body'
 
 LOGIN="$(curl -sf -c "$JAR" -H 'Content-Type: application/json' \

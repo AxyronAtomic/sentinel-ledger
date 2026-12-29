@@ -156,10 +156,43 @@ function setupSecurity() {
   };
 }
 
+function formatPlanPrice(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return String(value);
+  return number.toLocaleString('es-ES', { maximumFractionDigits: 2 });
+}
+
+async function loadBillingPlans() {
+  const target = document.getElementById('billing-plans');
+  if (!target) return;
+  target.textContent = 'Cargando planes...';
+  try {
+    const res = await auth.authFetch('/api/catalog');
+    if (!res.ok) throw new Error(await auth.readError(res, 'No se pudieron cargar los planes.'));
+    const plans = await res.json();
+    target.innerHTML = '';
+    plans.forEach(function (plan) {
+      const key = String(plan.sku || '').split('-').pop().toLowerCase();
+      [['monthly', plan.monthly_price_usd, 'mensual'], ['annual', plan.annual_price_usd, 'anual']].forEach(function (item) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('data-checkout-plan', key);
+        button.setAttribute('data-checkout-cycle', item[0]);
+        button.textContent = (plan.name || plan.sku) + ' ' + item[2] + ' — USD ' + formatPlanPrice(item[1]);
+        target.appendChild(button);
+      });
+    });
+    if (!plans.length) target.textContent = 'No hay planes disponibles.';
+  } catch (error) {
+    target.textContent = (error && error.message) || 'No se pudieron cargar los planes.';
+  }
+}
+
 function setupBilling() {
   const section = document.getElementById('billing-section');
   const message = document.getElementById('billing-message');
   section.hidden = false;
+  loadBillingPlans();
   section.onclick = async function (event) {
     const planButton = event.target.closest('[data-checkout-plan]');
     if (planButton) {
