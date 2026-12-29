@@ -15,6 +15,19 @@ pub struct OidcConfig {
     pub client_id: String,
     pub client_secret: String,
     pub redirect_url: String,
+    pub auto_provision: bool,
+    pub jit_company_id: Option<String>,
+    pub default_role: String,
+    pub group_role_map: std::collections::HashMap<String, String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct S3Config {
+    pub endpoint: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub region: String,
 }
 
 #[derive(Clone, Debug)]
@@ -25,6 +38,7 @@ pub struct LlmConfig {
     pub monthly_token_budget: i64,
     pub input_usd_per_1m: f64,
     pub output_usd_per_1m: f64,
+    pub embedding_model: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +68,17 @@ pub struct Config {
     pub storage_dir: String,
     pub llm: Option<LlmConfig>,
     pub oidc: Option<OidcConfig>,
+    pub s3: Option<S3Config>,
+    pub billing_currency: String,
+    pub automatic_tax: bool,
+    pub netflow_listen: Option<String>,
+    pub netflow_default_company: Option<String>,
+    pub forensic_seal_key: Option<String>,
+    pub forensic_worm_retention_days: i64,
+    pub forensic_worm_mode: String,
+    pub syslog_udp_listen: Option<String>,
+    pub syslog_tcp_listen: Option<String>,
+    pub syslog_default_company: Option<String>,
 }
 
 impl Config {
@@ -126,6 +151,26 @@ impl Config {
                 redirect_url: env::var("OIDC_REDIRECT_URL").unwrap_or_else(|_| {
                     format!("{}/api/auth/sso/callback", base_url.trim_end_matches('/'))
                 }),
+                auto_provision: parse_bool("OIDC_AUTO_PROVISION", false),
+                jit_company_id: env::var("OIDC_JIT_COMPANY_ID")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty()),
+                default_role: env::var("OIDC_DEFAULT_ROLE")
+                    .unwrap_or_else(|_| "lector".to_string()),
+                group_role_map: env::var("OIDC_GROUP_ROLE_MAP")
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|pair| {
+                        let (group, role) = pair.split_once('=')?;
+                        let group = group.trim();
+                        let role = role.trim();
+                        if group.is_empty() || role.is_empty() {
+                            None
+                        } else {
+                            Some((group.to_string(), role.to_string()))
+                        }
+                    })
+                    .collect(),
             }),
             _ => None,
         };
@@ -173,6 +218,9 @@ impl Config {
                         .ok()
                         .and_then(|value| value.parse::<f64>().ok())
                         .unwrap_or(0.0),
+                    embedding_model: env::var("LLM_EMBEDDING_MODEL")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty()),
                 }),
             email: env::var("RESEND_API_KEY")
                 .ok()
@@ -185,6 +233,73 @@ impl Config {
                         .unwrap_or_else(|_| "https://api.resend.com".to_string()),
                 }),
             oidc,
+            s3: match (
+                env::var("S3_ENDPOINT")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty()),
+                env::var("S3_BUCKET").ok().filter(|v| !v.trim().is_empty()),
+                env::var("S3_ACCESS_KEY")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty()),
+                env::var("S3_SECRET_KEY")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty()),
+            ) {
+                (Some(endpoint), Some(bucket), Some(access_key), Some(secret_key)) => {
+                    Some(S3Config {
+                        endpoint,
+                        bucket,
+                        access_key,
+                        secret_key,
+                        region: env::var("S3_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
+                    })
+                }
+                _ => None,
+            },
+            billing_currency: env::var("BILLING_CURRENCY")
+                .unwrap_or_else(|_| "usd".to_string())
+                .trim()
+                .to_lowercase(),
+            automatic_tax: parse_bool("STRIPE_AUTOMATIC_TAX", false),
+            netflow_listen: env::var("NETFLOW_LISTEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            netflow_default_company: env::var("NETFLOW_DEFAULT_COMPANY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            forensic_seal_key: env::var("FORENSIC_SEAL_KEY")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            forensic_worm_retention_days: env::var("FORENSIC_WORM_RETENTION_DAYS")
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+                .map(|days| days.clamp(1, 3650))
+                .unwrap_or(30),
+            forensic_worm_mode: match env::var("FORENSIC_WORM_MODE")
+                .unwrap_or_else(|_| "GOVERNANCE".to_string())
+                .trim()
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "COMPLIANCE" => "COMPLIANCE".to_string(),
+                _ => "GOVERNANCE".to_string(),
+            },
+            syslog_udp_listen: env::var("SYSLOG_UDP_LISTEN")
+                .ok()
+                .or_else(|| env::var("SYSLOG_LISTEN").ok())
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            syslog_tcp_listen: env::var("SYSLOG_TCP_LISTEN")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            syslog_default_company: env::var("SYSLOG_DEFAULT_COMPANY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
         })
     }
 

@@ -88,17 +88,7 @@ pub async fn upload_attachment(
         id,
         filename.replace(' ', "_")
     );
-    let full_path = std::path::Path::new(&state.config.storage_dir).join(&relative_path);
-    if let Some(parent) = full_path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|err| {
-            tracing::error!(error = %err, "no se pudo crear directorio de adjuntos");
-            AppError::internal("no se pudo almacenar el archivo")
-        })?;
-    }
-    tokio::fs::write(&full_path, &body).await.map_err(|err| {
-        tracing::error!(error = %err, "no se pudo escribir adjunto");
-        AppError::internal("no se pudo almacenar el archivo")
-    })?;
+    crate::services::storage::put_object(&state, &relative_path, &body).await?;
     let attachment = sqlx::query_as::<_, Attachment>(
         "INSERT INTO attachments
             (id, company_id, incident_id, uploaded_by, filename, content_type, size_bytes, storage_path)
@@ -150,11 +140,7 @@ pub async fn download_attachment(
     if company_id != tenant.company_id {
         return Err(AppError::not_found("adjunto no encontrado"));
     }
-    let full_path = std::path::Path::new(&state.config.storage_dir).join(&storage_path);
-    let bytes = tokio::fs::read(&full_path).await.map_err(|err| {
-        tracing::error!(error = %err, "no se pudo leer adjunto");
-        AppError::not_found("archivo no disponible")
-    })?;
+    let bytes = crate::services::storage::get_object(&state, &storage_path).await?;
     let mut response_headers = HeaderMap::new();
     response_headers.insert(
         header::CONTENT_TYPE,

@@ -23,7 +23,19 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 const INCIDENT_COLUMNS: &str =
-    "id, title, severity, status, summary, company_id, assignee_id, tags, closed_at, created_at, updated_at";
+    "id, title, severity, status, summary, company_id, assignee_id, tags, closed_at, sla_due_at, verdict, verdict_confidence, verdict_reason, verdict_decided_by, verdict_at, quarantined, created_at, updated_at";
+
+fn sla_due_for(
+    severity: &str,
+    from: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    let hours = match severity {
+        "alta" => 4,
+        "baja" => 72,
+        _ => 24,
+    };
+    from + chrono::Duration::hours(hours)
+}
 
 fn validate_tags(tags: &[String]) -> AppResult<Vec<String>> {
     if tags.len() > 10 {
@@ -197,16 +209,36 @@ pub async fn create_incident(
             "se requiere rol analista o administrador",
         ));
     }
-    let title = payload.title.trim();
-    let summary = payload.summary.trim();
-    let severity = payload.severity.trim();
+    let mut title = payload.title.trim().to_string();
+    let summary = payload.summary.trim().to_string();
+    let mut severity = payload.severity.trim().to_string();
+    let mut tags = payload.tags.clone();
+    if let Some(template_id) = payload.template_id.as_deref() {
+        let template: Option<(String, String, Vec<String>)> = sqlx::query_as(
+            "SELECT title_prefix, default_severity, default_tags FROM case_templates
+             WHERE id = $1 AND company_id = $2",
+        )
+        .bind(template_id)
+        .bind(&tenant.company_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        let (prefix, default_severity, default_tags) =
+            template.ok_or_else(|| AppError::not_found("plantilla no encontrada"))?;
+        if !prefix.is_empty() && !title.starts_with(&prefix) {
+            title = format!("{prefix}{title}");
+        }
+        if severity.is_empty() {
+            severity = default_severity;
+        }
+        tags.extend(default_tags);
+    }
     if title.is_empty() || summary.is_empty() || severity.is_empty() {
         return Err(AppError::bad_request(
             "título, severidad y resumen son obligatorios",
         ));
     }
     validate_status(payload.status.trim())?;
-    let tags = validate_tags(&payload.tags)?;
+    let tags = validate_tags(&tags)?;
     if title.chars().count() > 200 || summary.chars().count() > 4000 {
         return Err(AppError::bad_request(
             "título (máx. 200) o resumen (máx. 4000) demasiado largos",
@@ -216,20 +248,22 @@ pub async fn create_incident(
         validate_assignee(&state.pool, &tenant.company_id, assignee_id).await?;
     }
     let id = format!("INC-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let sla_due_at = sla_due_for(&severity, chrono::Utc::now());
     let incident = sqlx::query_as::<_, Incident>(&format!(
-        "INSERT INTO incidents (id, company_id, title, severity, status, summary, assignee_id, tags, closed_at)
+        "INSERT INTO incidents (id, company_id, title, severity, status, summary, assignee_id, tags, closed_at, sla_due_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-                 CASE WHEN $5 = 'cerrado' THEN NOW() ELSE NULL END)
+                 CASE WHEN $5 = 'cerrado' THEN NOW() ELSE NULL END, $9)
          RETURNING {INCIDENT_COLUMNS}"
     ))
     .bind(&id)
     .bind(&tenant.company_id)
-    .bind(title)
-    .bind(severity)
+    .bind(&title)
+    .bind(&severity)
     .bind(payload.status.trim())
-    .bind(summary)
+    .bind(&summary)
     .bind(&payload.assignee_id)
     .bind(&tags)
+    .bind(sla_due_at)
     .fetch_one(&state.pool)
     .await?;
     crate::audit::record(
@@ -249,6 +283,15 @@ pub async fn create_incident(
         serde_json::to_value(&incident).unwrap_or_default(),
     )
     .await;
+    let _ = crate::security::detection::classify_incident(&state, &tenant.company_id, &incident.id)
+        .await;
+    let incident = sqlx::query_as::<_, Incident>(&format!(
+        "SELECT {INCIDENT_COLUMNS} FROM incidents WHERE id = $1 AND company_id = $2"
+    ))
+    .bind(&incident.id)
+    .bind(&tenant.company_id)
+    .fetch_one(&state.pool)
+    .await?;
     Ok((StatusCode::CREATED, Json(incident)))
 }
 
@@ -286,13 +329,14 @@ pub async fn update_incident(
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .unwrap_or(current.summary);
+    let previous_severity = current.severity.clone();
     let severity = payload
         .severity
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-        .unwrap_or(current.severity);
+        .unwrap_or(previous_severity.clone());
     let status = payload
         .status
         .as_deref()
@@ -324,11 +368,16 @@ pub async fn update_incident(
         None
     };
 
+    let sla_due_at = if severity != previous_severity && status != "cerrado" {
+        Some(sla_due_for(&severity, chrono::Utc::now()))
+    } else {
+        current.sla_due_at
+    };
     let updated = sqlx::query_as::<_, Incident>(&format!(
         "UPDATE incidents
          SET title = $1, summary = $2, severity = $3, status = $4,
-             assignee_id = $5, tags = $6, closed_at = $7, updated_at = NOW()
-         WHERE id = $8 AND company_id = $9
+             assignee_id = $5, tags = $6, closed_at = $7, sla_due_at = $8, updated_at = NOW()
+         WHERE id = $9 AND company_id = $10
          RETURNING {INCIDENT_COLUMNS}"
     ))
     .bind(&title)
@@ -338,6 +387,7 @@ pub async fn update_incident(
     .bind(&assignee_id)
     .bind(&tags)
     .bind(closed_at)
+    .bind(sla_due_at)
     .bind(&id)
     .bind(&tenant.company_id)
     .fetch_one(&state.pool)
@@ -588,7 +638,7 @@ pub async fn load_incident_detail(
     .await?;
 
     let proposals = sqlx::query_as::<_, Proposal>(
-        "SELECT id, incident_id, company_id, title, scope, expected_impact, status, execution_disabled
+        "SELECT id, incident_id, company_id, title, scope, expected_impact, status, execution_disabled, required_approvals
          FROM proposals WHERE incident_id = $1 AND company_id = $2",
     )
     .bind(id)
@@ -664,4 +714,147 @@ pub async fn get_analysis(
     Ok(Json(
         crate::services::llm::analyze_incident(&state, &tenant.company_id, &id, &evidences).await,
     ))
+}
+
+pub async fn get_related(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<serde_json::Value>> {
+    let incident: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT title, summary, status FROM incidents WHERE id = $1 AND company_id = $2",
+    )
+    .bind(&id)
+    .bind(&tenant.company_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (title, summary, _) =
+        incident.ok_or_else(|| AppError::not_found("incidente no encontrado"))?;
+    let text = format!("{title} {summary}");
+    let related_incidents: Vec<serde_json::Value> =
+        if crate::services::embeddings::embeddings_configured(&state, &tenant.company_id).await {
+            crate::services::embeddings::semantic_search(
+            &state,
+            &tenant.company_id,
+            &text,
+            Some("incident"),
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, _, incident_id, _, _, _)| incident_id != &id)
+        .take(5)
+        .map(|(kind, id, incident_id, title, snippet, rank)| {
+            json!({"kind": kind, "id": id, "incident_id": incident_id, "title": title, "snippet": snippet, "rank": rank})
+        })
+        .collect()
+        } else {
+            let rows: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT id, title, summary FROM incidents
+             WHERE company_id = $1 AND id <> $2
+             ORDER BY created_at DESC LIMIT 5",
+            )
+            .bind(&tenant.company_id)
+            .bind(&id)
+            .fetch_all(&state.pool)
+            .await?;
+            rows.into_iter()
+            .map(|(incident_id, title, snippet)| {
+                json!({"kind": "incident", "id": incident_id, "incident_id": incident_id, "title": title, "snippet": snippet})
+            })
+            .collect()
+        };
+    let related_decisions: Vec<(
+        String,
+        String,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT d.id, d.incident_id, d.action, d.reason, d.created_at
+             FROM decisions d
+             WHERE d.company_id = $1 AND d.incident_id <> $2
+             ORDER BY d.created_at DESC LIMIT 5",
+    )
+    .bind(&tenant.company_id)
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    let related_decisions: Vec<serde_json::Value> = related_decisions
+        .into_iter()
+        .map(|(decision_id, incident_id, action, reason, created_at)| {
+            json!({"id": decision_id, "incident_id": incident_id, "action": action, "reason": reason, "created_at": created_at})
+        })
+        .collect();
+    Ok(Json(json!({
+        "incident_id": id,
+        "related_incidents": related_incidents,
+        "related_decisions": related_decisions
+    })))
+}
+
+pub async fn rag_analysis(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !tenant.can_write_operations() {
+        return Err(AppError::forbidden(
+            "se requiere rol analista o administrador",
+        ));
+    }
+    let detail = load_incident_detail(&state.pool, &id, &tenant.company_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("incidente no encontrado"))?;
+    let related: Vec<(String, String, String, Vec<String>)> = sqlx::query_as(
+        "SELECT d.id, d.incident_id, d.action || ': ' || d.reason, d.evidence_ids
+         FROM decisions d
+         WHERE d.company_id = $1 AND d.incident_id <> $2
+         ORDER BY d.created_at DESC LIMIT 5",
+    )
+    .bind(&tenant.company_id)
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut evidences = detail.evidences.clone();
+    for (decision_id, incident_id, content, cited) in &related {
+        evidences.push(Evidence {
+            id: decision_id.clone(),
+            incident_id: detail.incident.id.clone(),
+            kind: "historico".to_string(),
+            description: format!("Decisión histórica del incidente {incident_id}"),
+            content: format!(
+                "{content} (evidencias citadas: {})",
+                if cited.is_empty() {
+                    "ninguna".to_string()
+                } else {
+                    cited.join(", ")
+                }
+            ),
+            created_at: detail.incident.created_at,
+        });
+    }
+    let analysis =
+        crate::services::llm::analyze_incident(&state, &tenant.company_id, &id, &evidences).await;
+    Ok(Json(json!({
+        "analysis": analysis,
+        "related_decisions": related.len(),
+        "context_documents": evidences.len()
+    })))
+}
+
+pub async fn sla_overdue(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Vec<Incident>>> {
+    let incidents = sqlx::query_as::<_, Incident>(&format!(
+        "SELECT {INCIDENT_COLUMNS} FROM incidents
+         WHERE company_id = $1 AND status <> 'cerrado'
+           AND sla_due_at IS NOT NULL AND sla_due_at < NOW()
+         ORDER BY sla_due_at"
+    ))
+    .bind(&tenant.company_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(incidents))
 }

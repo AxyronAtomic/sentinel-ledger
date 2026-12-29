@@ -1,0 +1,17 @@
+DROP TABLE IF EXISTS hardening_findings;
+DROP TABLE IF EXISTS security_controls;
+DROP TABLE IF EXISTS forensic_collections;
+DROP TABLE IF EXISTS threat_indicators;
+DROP TABLE IF EXISTS saved_hunts;
+DROP INDEX IF EXISTS asset_commands_pending_idx;
+DROP TABLE IF EXISTS asset_commands;
+DROP TABLE IF EXISTS monitor_targets;
+DROP TABLE IF EXISTS detection_rules;
+DROP INDEX IF EXISTS telemetry_asset_idx;
+DROP INDEX IF EXISTS telemetry_company_created_idx;
+DROP TABLE IF EXISTS telemetry_events;
+DROP INDEX IF EXISTS asset_metrics_asset_idx;
+DROP TABLE IF EXISTS asset_metrics;
+DROP INDEX IF EXISTS assets_company_idx;
+DROP TABLE IF EXISTS assets;
+ALTER TABLE security_policies DROP COLUMN IF EXISTS auto_isolate_assets;

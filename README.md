@@ -284,3 +284,43 @@ precio, soporte, privacidad, retención y aprobación operativa; ver
   `scripts/e2e-smoke.sh` y `scripts/load-smoke.sh`.
 
 Variables nuevas documentadas en `.env.example` y `docker-compose.yml`.
+
+
+## Brechas funcionales cerradas
+
+- **Ingesta inteligente**: reglas por fuente/título/severidad/etiquetas (`/api/ingest-rules`) y correlación de alertas en el mismo incidente durante 24 h.
+- **Notificaciones**: canales Slack, Teams y correo (`/api/notification-channels`) con prueba y entregas registradas.
+- **SSO/SCIM completos**: mapeo de grupos a roles, JIT (`OIDC_AUTO_PROVISION`) y SCIM Groups (`/scim/v2/Groups`).
+- **Almacenamiento**: adjuntos locales o S3/MinIO con firma AWS SigV4.
+- **Cola de trabajos**: tabla `jobs`, worker dedicado y procesamiento desacoplado de exportaciones, webhooks, limpieza, reportes, escaneos, feeds y polls; resumen de salud en `GET /api/jobs/summary` y reintento manual de fallidos en `POST /api/jobs/:id/retry`.
+- **Búsqueda vectorial/RAG**: `LLM_EMBEDDING_MODEL`, `POST /api/search/reindex`, `/api/search?mode=semantic`, `/api/incidents/:id/related` y `/api/incidents/:id/analysis/rag`.
+- **Facturación avanzada**: `BILLING_CURRENCY`, `STRIPE_AUTOMATIC_TAX`, `POST /api/billing/seats`, PDF en `GET /api/invoices/:id/pdf`.
+- **Caso y aprobaciones**: `POST /api/incidents/:id/proposals` con `required_approvals`, plantillas `/api/case-templates`, SLA `GET /api/sla/overdue`.
+- **Reportes y analítica**: `/api/reports/executive`, `/api/reports/schedules`, `/api/analytics/overview`, `/api/audit-logs/export.csv`.
+- **PWA y UX**: manifest, service worker offline, modo oscuro, i18n ES/EN y onboarding.
+- **Cumplimiento**: ver [docs/DPA.md](docs/DPA.md) y [docs/CUMPLIMIENTO.md](docs/CUMPLIMIENTO.md).
+
+
+## IA BYO vs gestionada y seguridad autónoma
+
+- **Modos de IA**: `local` (gratis), `byo` (tu propio modelo/API key cifrada, incluido en Empresa/Corporativo) y `platform` (addon USD 49/mes). Configuración: `/api/ai/settings`, precios: `/api/ai/pricing`, addon: `/api/billing/ai-addon`.
+- **Detección y veredicto**: el motor analiza señales de seguridad, crea incidentes con veredicto (`ataque_confirmado`, `sospechoso`, `falso_positivo`, `indeterminado`), confianza y evidencia; clasifica incidentes automáticamente y permite reevaluarlos en `/api/incidents/:id/classify`.
+- **Contención**: políticas `/api/security/policy` (`enforce`/`monitor`), bloqueo de IPs en la API, cuarentena, acciones `/api/incidents/:id/containment`, eventos salientes `security.verdict` y `security.containment`.
+- Documento completo: [docs/IA-Y-CONTENCION.md](docs/IA-Y-CONTENCION.md).
+
+
+## SecOps completo (monitorización, detección, respuesta, hunting, forense, protección, threat intel, hardening, SOAR y UEBA)
+
+- **Agentes y activos**: inventario `/api/assets`, check-in `/api/agents/checkin`, comandos `/api/assets/:id/commands` y confirmación `/api/agents/commands/:id/ack`. Agente Linux en `scripts/sentinel-agent.sh` con instalador systemd `scripts/install-sentinel-agent.sh` y unidad `scripts/sentinel-agent.service` (modo simulación por defecto; `SENTINEL_AGENT_LIVE=1` para acciones reales).
+- **Monitorización**: sondas HTTP `/api/monitor-targets`, resumen `/api/monitoring/overview`, job `monitoring.run`.
+- **Detección**: reglas `/api/detection-rules`, importación Sigma `/api/detection-rules/import-sigma` (condiciones booleanas y correlación multi-evento), telemetría `/api/telemetry/events`, IoCs `/api/threat-intel/indicators`.
+- **Respuesta**: aislamiento de activo, bloqueo de IP pública, cuarentena, comandos y acciones `/api/incidents/:id/containment`.
+- **Threat hunting**: `/api/hunts/run`, hipótesis guardadas `/api/hunts/saved`, programación `daily/weekly/monthly` y job `hunts.run`.
+- **Forense**: recolección ampliada `/api/incidents/:id/forensics`, sellado SHA-256 + HMAC, cadena de custodia encadenada `/api/forensics/:id/custody` con verificación `/api/forensics/:id/custody/verify`, sellado WORM/HMAC `/api/forensics/:id/seal`, verificación de artefactos `/api/forensics/:id/verify` y manifiesto firmado `/api/forensics/:id/manifest`.
+- **Inteligencia**: feeds STIX/MISP/CSV `/api/threat-intel/feeds` con job `threat_intel.feeds`.
+- **Descubrimiento y métricas**: activos descubiertos `/api/discovery/assets` (promoción a activo), escaneo controlado de rangos privados `/api/discovery/scans`, poller SNMP v2c `/api/collectors/snmp`, colector NetFlow v5/v9 UDP (`NETFLOW_LISTEN`, bindings `/api/collectors/netflow/bindings`) y métricas `/api/metrics/samples`.
+- **Protección y hardening**: `/api/protection/overview`, `/api/hardening/overview`, remediación `/api/hardening/remediate`.
+- **UEBA**: anomalías `/api/ueba/anomalies` con línea base por tenant, sensibilidad y supresiones (`/api/ueba/settings`, `/api/ueba/suppressions`), creación de incidentes `/api/ueba/analyze`, job `ueba.analyze`.
+- **SOAR**: playbooks `/api/playbooks` con editor visual, reintentos por paso, ejecuciones `/api/playbooks/runs` con aprobación humana para acciones destructivas y rollback de acciones reversibles (`/api/playbooks/runs/:id/rollback`).
+- **Interfaz**: panel SOC en `/portal` visible por roles (lectura para todos, escritura con `incidents.write`, aprobaciones con `proposals.approve`, colectores con `company.manage`) con activos, hardening/remediación, descubrimiento/escaneo, colectores SNMP/NetFlow, métricas, hunting programado, feeds, playbooks/aprobaciones, Sigma/UEBA y cadena de custodia forense.
+- Documentación y límites: [docs/SECOPS.md](docs/SECOPS.md).

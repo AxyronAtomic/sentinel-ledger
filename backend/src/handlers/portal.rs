@@ -50,7 +50,7 @@ pub async fn build_customer_portal(
         .iter()
         .any(|subscription| subscription.access_enabled);
     let invoices = sqlx::query_as::<_, Invoice>(
-        "SELECT id, company_id, amount_usd, status, issued_at, due_date AS due_at
+        "SELECT id, company_id, amount_usd, currency, status, issued_at, due_date AS due_at
          FROM invoices WHERE company_id = $1 ORDER BY created_at DESC",
     )
     .bind(&tenant.company_id)

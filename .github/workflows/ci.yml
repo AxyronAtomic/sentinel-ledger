@@ -66,11 +66,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Comprobar JavaScript
+      - name: Comprobar JavaScript y scripts shell
         run: |
           node --check frontend/src/auth.js
           for file in frontend/static/*.js; do
             node --check "$file"
+          done
+          for file in scripts/*.sh; do
+            bash -n "$file"
           done
 
       - name: Esperar stripe-mock
@@ -90,3 +93,31 @@ jobs:
 
       - name: Build release
         run: cargo build --release -p backend
+
+      - name: Instalar Playwright
+        run: |
+          npm install
+          npx playwright install --with-deps chromium
+
+      - name: E2E navegador, smoke y carga
+        run: |
+          command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+          PGPASSWORD=sentinel psql -h 127.0.0.1 -U sentinel -d sentinel_test -c "CREATE SCHEMA IF NOT EXISTS e2e_ci"
+          export DATABASE_URL="postgresql://sentinel:sentinel@127.0.0.1:5432/sentinel_test?options=-c%20search_path%3De2e_ci"
+          export SENTINEL_LEDGER_ADDR=127.0.0.1:3000
+          export ENVIRONMENT=development
+          export SEED_DEMO_DATA=true
+          export LEGACY_TENANT_HEADERS=true
+          export BASE_URL=http://127.0.0.1:3000
+          export JWT_SECRET=e2e_secret_sentinel_ledger_0123456789abcdef
+          ./target/release/backend > /tmp/sentinel-ci.log 2>&1 &
+          APP_PID=$!
+          for _ in $(seq 1 40); do
+            curl -sf http://127.0.0.1:3000/health >/dev/null && break
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:3000/health >/dev/null
+          ./scripts/e2e-smoke.sh
+          npx playwright test
+          REQUESTS=100 CONCURRENCY=10 ./scripts/load-smoke.sh
+          kill $APP_PID || true

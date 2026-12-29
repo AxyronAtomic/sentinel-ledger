@@ -1,0 +1,24 @@
+[Unit]
+Description=Sentinel Ledger Agent
+Documentation=https://github.com/korzadi/sentinel-ledger
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/sentinel-agent/agent.env
+ExecStart=/usr/local/bin/sentinel-agent
+Restart=always
+RestartSec=10
+# El modo LIVE necesita privilegios para iptables/ufw/firewall-cmd.
+User=root
+StateDirectory=sentinel-agent
+ProtectSystem=full
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

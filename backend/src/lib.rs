@@ -67,6 +67,8 @@ pub fn app(state: AppState) -> Router {
             get(incidents::get_incident).patch(incidents::update_incident),
         )
         .route("/api/incidents/search", get(incidents::search_incidents))
+        .route("/api/sla/overdue", get(incidents::sla_overdue))
+        .route("/api/search/reindex", post(search::reindex_search))
         .route(
             "/api/incidents/:id/comments",
             get(incidents::list_comments).post(incidents::add_comment),
@@ -75,6 +77,14 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/incidents/:id/report.pdf",
             get(incidents::get_report_pdf),
+        )
+        .route(
+            "/api/incidents/:id/classify",
+            post(security_api::classify_now),
+        )
+        .route(
+            "/api/incidents/:id/containment",
+            get(security_api::list_containment),
         )
         .route(
             "/api/incidents/:id/attachments",
@@ -87,6 +97,11 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/incidents/:id/analysis", get(incidents::get_analysis))
         .route(
+            "/api/incidents/:id/analysis/rag",
+            post(incidents::rag_analysis),
+        )
+        .route("/api/incidents/:id/related", get(incidents::get_related))
+        .route(
             "/api/incidents/:id/evidences",
             post(evidences::create_evidence),
         )
@@ -94,6 +109,18 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/incidents/:id/decisions",
             post(decisions::create_decision),
+        )
+        .route(
+            "/api/incidents/:id/proposals",
+            post(proposals::create_proposal),
+        )
+        .route(
+            "/api/case-templates",
+            get(case_templates::list_templates).post(case_templates::create_template),
+        )
+        .route(
+            "/api/case-templates/:id",
+            axum::routing::delete(case_templates::delete_template),
         )
         .route("/api/evidences", get(evidences::list_evidences))
         .route("/api/reviews", get(reviews::list_reviews))
@@ -120,6 +147,7 @@ pub fn app(state: AppState) -> Router {
             get(evaluation::evaluation_history),
         )
         .route("/api/search", get(search::search))
+        .route("/api/analytics/overview", get(analytics::overview))
         .route(
             "/api/integrations/events",
             get(integrations::list_events).post(integrations::ingest_event),
@@ -127,6 +155,14 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/integrations/:provider/events",
             post(integrations::ingest_provider_event),
+        )
+        .route(
+            "/api/ingest-rules",
+            get(ingest_rules::list_rules).post(ingest_rules::create_rule),
+        )
+        .route(
+            "/api/ingest-rules/:id",
+            patch(ingest_rules::update_rule).delete(ingest_rules::delete_rule),
         )
         .route(
             "/api/exports/schedules",
@@ -142,6 +178,219 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/exports/schedules/:id/runs", get(exports::list_runs))
         .route("/api/exports/runs/:id/download", get(exports::download_run))
+        .route(
+            "/api/assets",
+            get(secops::list_assets).post(secops::create_asset),
+        )
+        .route(
+            "/api/assets/:id",
+            get(secops::get_asset).delete(secops::delete_asset),
+        )
+        .route("/api/assets/:id/commands", post(secops::create_command))
+        .route(
+            "/api/detection-rules",
+            get(secops::list_detection_rules).post(secops::create_detection_rule),
+        )
+        .route(
+            "/api/detection-rules/:id",
+            axum::routing::delete(secops::delete_detection_rule),
+        )
+        .route(
+            "/api/monitor-targets",
+            get(secops::list_monitor_targets).post(secops::create_monitor_target),
+        )
+        .route(
+            "/api/monitor-targets/:id",
+            axum::routing::delete(secops::delete_monitor_target),
+        )
+        .route("/api/monitoring/overview", get(secops::monitoring_overview))
+        .route("/api/monitoring/run", post(secops::run_monitoring_now))
+        .route("/api/protection/overview", get(secops::protection_overview))
+        .route("/api/hardening/overview", get(secops::hardening_overview))
+        .route(
+            "/api/telemetry/events",
+            post(secops::ingest_telemetry_direct),
+        )
+        .route("/api/hunts/run", post(secops::run_hunt))
+        .route(
+            "/api/hunts/saved",
+            get(secops::list_saved_hunts).post(secops::save_hunt),
+        )
+        .route(
+            "/api/threat-intel/indicators",
+            get(secops::list_indicators).post(secops::create_indicator),
+        )
+        .route(
+            "/api/threat-intel/indicators/:id",
+            axum::routing::delete(secops::delete_indicator),
+        )
+        .route(
+            "/api/incidents/:id/forensics",
+            get(secops::list_forensics).post(secops::request_forensics),
+        )
+        .route("/api/forensics", get(secops_advanced::list_forensics))
+        .route("/api/forensics/:id", get(secops::get_forensics))
+        .route(
+            "/api/forensics/:id/custody",
+            get(secops_advanced::list_forensic_custody)
+                .post(secops_advanced::append_forensic_custody),
+        )
+        .route(
+            "/api/forensics/:id/custody/verify",
+            get(secops_advanced::verify_forensic_custody),
+        )
+        .route(
+            "/api/forensics/:id/seal",
+            post(secops_advanced::seal_forensics),
+        )
+        .route(
+            "/api/forensics/:id/seals",
+            get(secops_advanced::list_forensic_seals),
+        )
+        .route(
+            "/api/forensics/:id/verify",
+            get(secops_advanced::verify_forensics),
+        )
+        .route(
+            "/api/forensics/:id/manifest",
+            get(secops_advanced::forensic_manifest),
+        )
+        .route(
+            "/api/hunts/saved/:id",
+            axum::routing::patch(secops_advanced::update_saved_hunt)
+                .delete(secops::delete_saved_hunt),
+        )
+        .route(
+            "/api/hunts/saved/:id/run",
+            post(secops_advanced::run_saved_hunt_now),
+        )
+        .route(
+            "/api/threat-intel/feeds",
+            get(secops_advanced::list_feeds).post(secops_advanced::create_feed),
+        )
+        .route(
+            "/api/threat-intel/feeds/:id",
+            axum::routing::delete(secops_advanced::delete_feed),
+        )
+        .route(
+            "/api/threat-intel/feeds/:id/run",
+            post(secops_advanced::run_feed_now),
+        )
+        .route(
+            "/api/discovery/assets",
+            get(secops_advanced::list_discovered_assets)
+                .post(secops_advanced::create_discovered_asset),
+        )
+        .route(
+            "/api/discovery/assets/:id/promote",
+            post(secops_advanced::promote_discovered_asset),
+        )
+        .route(
+            "/api/metrics/samples",
+            get(secops_advanced::list_metrics).post(secops_advanced::ingest_metrics),
+        )
+        .route(
+            "/api/discovery/scans",
+            get(secops_collectors::list_discovery_scans)
+                .post(secops_collectors::create_discovery_scan),
+        )
+        .route(
+            "/api/discovery/scans/:id",
+            get(secops_collectors::get_discovery_scan),
+        )
+        .route(
+            "/api/collectors/status",
+            get(secops_collectors::list_collector_status),
+        )
+        .route(
+            "/api/collectors/snmp",
+            get(secops_collectors::list_snmp_targets).post(secops_collectors::create_snmp_target),
+        )
+        .route(
+            "/api/collectors/snmp/:id",
+            axum::routing::delete(secops_collectors::delete_snmp_target),
+        )
+        .route(
+            "/api/collectors/snmp/:id/poll",
+            post(secops_collectors::poll_snmp_target_now),
+        )
+        .route(
+            "/api/collectors/netflow/bindings",
+            get(secops_collectors::list_netflow_bindings)
+                .post(secops_collectors::create_netflow_binding),
+        )
+        .route(
+            "/api/collectors/netflow/bindings/:id",
+            axum::routing::delete(secops_collectors::delete_netflow_binding),
+        )
+        .route(
+            "/api/collectors/syslog/bindings",
+            get(secops_syslog::list_syslog_bindings).post(secops_syslog::create_syslog_binding),
+        )
+        .route(
+            "/api/collectors/syslog/bindings/:id",
+            axum::routing::delete(secops_syslog::delete_syslog_binding),
+        )
+        .route(
+            "/api/hardening/remediate",
+            post(secops_advanced::remediate_hardening),
+        )
+        .route(
+            "/api/detection-rules/import-sigma",
+            post(secops_advanced::import_sigma_rules),
+        )
+        .route(
+            "/api/detection-rules/backtest",
+            post(secops_advanced::backtest_sigma_rule),
+        )
+        .route("/api/ueba/anomalies", get(secops_advanced::ueba_anomalies))
+        .route("/api/ueba/analyze", post(secops_advanced::analyze_ueba))
+        .route(
+            "/api/ueba/settings",
+            get(secops_advanced::get_ueba_settings).put(secops_advanced::update_ueba_settings),
+        )
+        .route(
+            "/api/ueba/suppressions",
+            get(secops_advanced::list_ueba_suppressions)
+                .post(secops_advanced::create_ueba_suppression),
+        )
+        .route(
+            "/api/ueba/suppressions/:id",
+            axum::routing::delete(secops_advanced::delete_ueba_suppression),
+        )
+        .route(
+            "/api/playbooks",
+            get(secops_advanced::list_playbooks).post(secops_advanced::create_playbook),
+        )
+        .route(
+            "/api/playbooks/:id",
+            axum::routing::patch(secops_advanced::update_playbook)
+                .delete(secops_advanced::delete_playbook),
+        )
+        .route(
+            "/api/playbooks/:id/run",
+            post(secops_advanced::run_playbook),
+        )
+        .route(
+            "/api/playbooks/runs",
+            get(secops_advanced::list_playbook_runs),
+        )
+        .route(
+            "/api/playbooks/runs/:id/approve",
+            post(secops_advanced::approve_playbook_run),
+        )
+        .route(
+            "/api/playbooks/runs/:id/reject",
+            post(secops_advanced::reject_playbook_run),
+        )
+        .route(
+            "/api/playbooks/runs/:id/cancel",
+            post(secops_advanced::cancel_playbook_run),
+        )
+        .route(
+            "/api/playbooks/runs/:id/rollback",
+            post(secops_advanced::rollback_playbook_run),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security::subscription::require_active_access,
@@ -171,6 +420,34 @@ pub fn app(state: AppState) -> Router {
             patch(custom_roles::update_custom_role).delete(custom_roles::delete_custom_role),
         )
         .route("/api/audit-logs", get(audit::list_audit_logs))
+        .route("/api/security/events", get(security_api::list_events))
+        .route("/api/security/blocked", get(security_api::list_blocked))
+        .route(
+            "/api/security/blocked/:id",
+            axum::routing::delete(security_api::unblock_entity),
+        )
+        .route(
+            "/api/security/policy",
+            get(security_api::get_policy).put(security_api::update_policy),
+        )
+        .route("/api/security/detect", post(security_api::detect_now))
+        .route("/api/audit-logs/export.csv", get(audit::export_audit_csv))
+        .route("/api/reports/executive", get(reports::executive_report))
+        .route(
+            "/api/reports/schedules",
+            get(reports::list_schedules).post(reports::create_schedule),
+        )
+        .route(
+            "/api/reports/schedules/:id",
+            axum::routing::delete(reports::delete_schedule),
+        )
+        .route(
+            "/api/reports/schedules/:id/run",
+            post(reports::run_schedule_now),
+        )
+        .route("/api/jobs", get(jobs::list_jobs))
+        .route("/api/jobs/summary", get(jobs::jobs_summary))
+        .route("/api/jobs/:id/retry", post(jobs::retry_job))
         .route("/api/context", get(portal::get_context))
         .route("/api/catalog", get(catalog::get_catalog))
         .route("/api/subscriptions", get(subscriptions::list_subscriptions))
@@ -189,8 +466,16 @@ pub fn app(state: AppState) -> Router {
             "/api/billing/portal-session",
             post(billing::create_billing_portal),
         )
+        .route("/api/billing/seats", post(billing::update_seats))
+        .route("/api/invoices/:id/pdf", get(billing::invoice_pdf))
         .route("/api/portal", get(portal::customer_portal))
         .route("/api/ai/usage", get(ai::usage_summary))
+        .route("/api/ai/pricing", get(ai_settings::pricing))
+        .route(
+            "/api/ai/settings",
+            get(ai_settings::get_settings).put(ai_settings::update_settings),
+        )
+        .route("/api/billing/ai-addon", post(ai_settings::toggle_ai_addon))
         .route(
             "/api/keys",
             get(api_keys::list_api_keys).post(api_keys::create_api_key),
@@ -222,6 +507,18 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/scim/tokens/:id",
             axum::routing::delete(scim::revoke_token),
+        )
+        .route(
+            "/api/notification-channels",
+            get(notifications::list_channels).post(notifications::create_channel),
+        )
+        .route(
+            "/api/notification-channels/:id",
+            axum::routing::delete(notifications::delete_channel),
+        )
+        .route(
+            "/api/notification-channels/:id/test",
+            post(notifications::test_channel),
         )
         .route("/api/company/export", get(maintenance::export_company))
         .route(
@@ -266,12 +563,18 @@ pub fn app(state: AppState) -> Router {
         .route("/api/auth/sso/callback", get(sso::callback))
         .route("/api/auth/logout", post(auth::routes::logout))
         .route("/api/stripe/webhooks", post(webhooks::stripe_webhook))
+        .route("/api/agents/checkin", post(secops::agent_checkin))
+        .route(
+            "/api/agents/commands/:id/ack",
+            post(secops::agent_ack_command),
+        )
         .route("/", get(pages::incidents_page_handler))
         .route("/login", get(pages::login_page))
         .route("/incident/:id", get(pages::incident_detail_handler))
         .route("/portal", get(pages::customer_portal_page))
         .route("/comercial", get(pages::commercial_page))
         .route("/static/*name", get(pages::static_asset))
+        .route("/sw.js", get(pages::service_worker))
         .route(
             "/scim/v2/ServiceProviderConfig",
             get(scim::service_provider_config),
@@ -285,6 +588,16 @@ pub fn app(state: AppState) -> Router {
             get(scim::get_user)
                 .patch(scim::patch_user)
                 .delete(scim::delete_user),
+        )
+        .route(
+            "/scim/v2/Groups",
+            get(scim::list_groups).post(scim::create_group),
+        )
+        .route(
+            "/scim/v2/Groups/:id",
+            get(scim::get_group)
+                .patch(scim::patch_group)
+                .delete(scim::delete_group),
         )
         .merge(auth_public);
 
@@ -300,6 +613,10 @@ pub fn app(state: AppState) -> Router {
             security::headers::security_headers,
         ))
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::firewall::enforce_security,
+        ))
         .with_state(state)
 }
 

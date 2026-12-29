@@ -37,3 +37,12 @@ pub async fn static_asset(Path(name): Path<String>) -> Response {
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
+
+pub async fn service_worker() -> Response {
+    match frontend::static_asset("sw.js") {
+        Some((content_type, body)) => {
+            ([(header::CONTENT_TYPE, content_type)], body).into_response()
+        }
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}

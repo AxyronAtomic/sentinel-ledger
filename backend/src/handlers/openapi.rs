@@ -196,6 +196,57 @@ pub async fn openapi_json() -> Json<Value> {
     );
     add("/api/search", "get", "Búsqueda rankeada en español", true);
     add("/api/ai/usage", "get", "Consumo y presupuesto de IA", true);
+    add("/api/ai/pricing", "get", "Precios de modos de IA", true);
+    add(
+        "/api/ai/settings",
+        "get",
+        "Configuración IA de la empresa",
+        true,
+    );
+    add(
+        "/api/ai/settings",
+        "put",
+        "Configurar IA local/BYO/plataforma",
+        true,
+    );
+    add(
+        "/api/billing/ai-addon",
+        "post",
+        "Activar/desactivar addon IA gestionada",
+        true,
+    );
+    add(
+        "/api/security/policy",
+        "get",
+        "Política de contención",
+        true,
+    );
+    add(
+        "/api/security/policy",
+        "put",
+        "Actualizar política de contención",
+        true,
+    );
+    add("/api/security/events", "get", "Eventos de seguridad", true);
+    add("/api/security/blocked", "get", "Entidades bloqueadas", true);
+    add(
+        "/api/security/detect",
+        "post",
+        "Ejecutar detección de amenazas",
+        true,
+    );
+    add(
+        "/api/incidents/:id/classify",
+        "post",
+        "Clasificar veredicto de incidente",
+        true,
+    );
+    add(
+        "/api/incidents/:id/containment",
+        "get",
+        "Acciones de contención del incidente",
+        true,
+    );
     add(
         "/api/integrations/events",
         "post",
@@ -275,6 +326,370 @@ pub async fn openapi_json() -> Json<Value> {
         true,
     );
     add("/api/portal", "get", "Portal del cliente", true);
+    add("/api/assets", "get", "Listar activos", true);
+    add(
+        "/api/assets",
+        "post",
+        "Registrar activo y token de agente",
+        true,
+    );
+    add("/api/assets/:id", "get", "Detalle de activo", true);
+    add("/api/assets/:id", "delete", "Eliminar activo", true);
+    add(
+        "/api/assets/:id/commands",
+        "post",
+        "Enviar comando al agente",
+        true,
+    );
+    add("/api/agents/checkin", "post", "Check-in de agente", false);
+    add(
+        "/api/agents/commands/:id/ack",
+        "post",
+        "Confirmar comando de agente",
+        false,
+    );
+    add(
+        "/api/detection-rules",
+        "get",
+        "Listar reglas de detección",
+        true,
+    );
+    add(
+        "/api/detection-rules",
+        "post",
+        "Crear regla de detección",
+        true,
+    );
+    add(
+        "/api/detection-rules/import-sigma",
+        "post",
+        "Importar reglas Sigma",
+        true,
+    );
+    add(
+        "/api/detection-rules/backtest",
+        "post",
+        "Probar reglas Sigma contra telemetría histórica",
+        true,
+    );
+    add("/api/telemetry/events", "post", "Ingestar telemetría", true);
+    add("/api/monitor-targets", "get", "Listar sondas", true);
+    add(
+        "/api/monitor-targets",
+        "post",
+        "Crear sonda de monitorización",
+        true,
+    );
+    add(
+        "/api/monitoring/overview",
+        "get",
+        "Resumen de monitorización",
+        true,
+    );
+    add(
+        "/api/monitoring/run",
+        "post",
+        "Ejecutar monitorización",
+        true,
+    );
+    add(
+        "/api/protection/overview",
+        "get",
+        "Estado de controles",
+        true,
+    );
+    add("/api/hardening/overview", "get", "Score de hardening", true);
+    add(
+        "/api/hardening/remediate",
+        "post",
+        "Solicitar remediación de hardening",
+        true,
+    );
+    add("/api/hunts/run", "post", "Ejecutar threat hunting", true);
+    add(
+        "/api/hunts/saved",
+        "get",
+        "Listar hipótesis guardadas",
+        true,
+    );
+    add(
+        "/api/hunts/saved",
+        "post",
+        "Guardar hipótesis de hunting",
+        true,
+    );
+    add(
+        "/api/hunts/saved/:id",
+        "patch",
+        "Programar o activar hunting",
+        true,
+    );
+    add(
+        "/api/hunts/saved/:id/run",
+        "post",
+        "Ejecutar hipótesis ahora",
+        true,
+    );
+    add("/api/threat-intel/indicators", "get", "Listar IoCs", true);
+    add("/api/threat-intel/indicators", "post", "Agregar IoC", true);
+    add(
+        "/api/threat-intel/feeds",
+        "get",
+        "Listar feeds de inteligencia",
+        true,
+    );
+    add(
+        "/api/threat-intel/feeds",
+        "post",
+        "Crear feed STIX/MISP/CSV",
+        true,
+    );
+    add(
+        "/api/threat-intel/feeds/:id/run",
+        "post",
+        "Ejecutar feed ahora",
+        true,
+    );
+    add(
+        "/api/discovery/assets",
+        "get",
+        "Listar activos descubiertos",
+        true,
+    );
+    add(
+        "/api/discovery/assets",
+        "post",
+        "Reportar activo descubierto",
+        true,
+    );
+    add(
+        "/api/discovery/assets/:id/promote",
+        "post",
+        "Promover activo descubierto",
+        true,
+    );
+    add("/api/metrics/samples", "get", "Consultar métricas", true);
+    add(
+        "/api/metrics/samples",
+        "post",
+        "Ingestar métricas SNMP/NetFlow",
+        true,
+    );
+    add(
+        "/api/discovery/scans",
+        "get",
+        "Listar escaneos de descubrimiento",
+        true,
+    );
+    add(
+        "/api/discovery/scans",
+        "post",
+        "Lanzar escaneo controlado de rango privado",
+        true,
+    );
+    add(
+        "/api/discovery/scans/:id",
+        "get",
+        "Consultar escaneo de descubrimiento",
+        true,
+    );
+    add(
+        "/api/collectors/status",
+        "get",
+        "Estado de colectores SNMP/NetFlow",
+        true,
+    );
+    add("/api/collectors/snmp", "get", "Listar objetivos SNMP", true);
+    add("/api/collectors/snmp", "post", "Crear objetivo SNMP", true);
+    add(
+        "/api/collectors/snmp/:id",
+        "delete",
+        "Eliminar objetivo SNMP",
+        true,
+    );
+    add(
+        "/api/collectors/snmp/:id/poll",
+        "post",
+        "Consultar objetivo SNMP ahora",
+        true,
+    );
+    add(
+        "/api/collectors/netflow/bindings",
+        "get",
+        "Listar bindings NetFlow",
+        true,
+    );
+    add(
+        "/api/collectors/netflow/bindings",
+        "post",
+        "Crear binding NetFlow por IP exportadora",
+        true,
+    );
+    add(
+        "/api/collectors/netflow/bindings/:id",
+        "delete",
+        "Eliminar binding NetFlow",
+        true,
+    );
+    add(
+        "/api/collectors/syslog/bindings",
+        "get",
+        "Listar bindings syslog",
+        true,
+    );
+    add(
+        "/api/collectors/syslog/bindings",
+        "post",
+        "Crear binding syslog",
+        true,
+    );
+    add(
+        "/api/collectors/syslog/bindings/:id",
+        "delete",
+        "Eliminar binding syslog",
+        true,
+    );
+    add(
+        "/api/forensics/:id/custody/verify",
+        "get",
+        "Verificar cadena de custodia forense",
+        true,
+    );
+    add(
+        "/api/forensics/:id/seal",
+        "post",
+        "Sellar manifiesto forense (WORM/HMAC)",
+        true,
+    );
+    add(
+        "/api/forensics/:id/seals",
+        "get",
+        "Listar sellos forenses",
+        true,
+    );
+    add("/api/ueba/anomalies", "get", "Anomalías UEBA", true);
+    add(
+        "/api/ueba/settings",
+        "get",
+        "Configuración UEBA por tenant",
+        true,
+    );
+    add(
+        "/api/ueba/settings",
+        "put",
+        "Actualizar sensibilidad UEBA",
+        true,
+    );
+    add(
+        "/api/ueba/suppressions",
+        "get",
+        "Listar supresiones UEBA",
+        true,
+    );
+    add(
+        "/api/ueba/suppressions",
+        "post",
+        "Crear supresión UEBA",
+        true,
+    );
+    add(
+        "/api/ueba/suppressions/:id",
+        "delete",
+        "Eliminar supresión UEBA",
+        true,
+    );
+    add("/api/ueba/analyze", "post", "Generar incidentes UEBA", true);
+    add("/api/jobs", "get", "Listar jobs en segundo plano", true);
+    add("/api/jobs/summary", "get", "Resumen y salud de jobs", true);
+    add(
+        "/api/jobs/:id/retry",
+        "post",
+        "Reintentar job fallido",
+        true,
+    );
+    add("/api/playbooks", "get", "Listar playbooks SOAR", true);
+    add("/api/playbooks", "post", "Crear playbook SOAR", true);
+    add("/api/playbooks/:id", "patch", "Actualizar playbook", true);
+    add("/api/playbooks/:id", "delete", "Eliminar playbook", true);
+    add("/api/playbooks/:id/run", "post", "Ejecutar playbook", true);
+    add(
+        "/api/playbooks/runs",
+        "get",
+        "Listar ejecuciones de playbooks",
+        true,
+    );
+    add(
+        "/api/playbooks/runs/:id/rollback",
+        "post",
+        "Revertir acciones de una ejecución de playbook",
+        true,
+    );
+    add(
+        "/api/playbooks/runs/:id/approve",
+        "post",
+        "Aprobar paso de playbook",
+        true,
+    );
+    add(
+        "/api/playbooks/runs/:id/reject",
+        "post",
+        "Rechazar paso de playbook",
+        true,
+    );
+    add(
+        "/api/playbooks/runs/:id/cancel",
+        "post",
+        "Cancelar ejecución pendiente de playbook",
+        true,
+    );
+    add(
+        "/api/incidents/:id/forensics",
+        "get",
+        "Listar evidencia forense",
+        true,
+    );
+    add(
+        "/api/incidents/:id/forensics",
+        "post",
+        "Solicitar recolección forense",
+        true,
+    );
+    add(
+        "/api/forensics",
+        "get",
+        "Listar recolecciones forenses",
+        true,
+    );
+    add(
+        "/api/forensics/:id",
+        "get",
+        "Consultar evidencia forense",
+        true,
+    );
+    add(
+        "/api/forensics/:id/custody",
+        "get",
+        "Cadena de custodia forense",
+        true,
+    );
+    add(
+        "/api/forensics/:id/custody",
+        "post",
+        "Registrar evento de custodia",
+        true,
+    );
+    add(
+        "/api/forensics/:id/verify",
+        "get",
+        "Verificar integridad forense",
+        true,
+    );
+    add(
+        "/api/forensics/:id/manifest",
+        "get",
+        "Exportar manifiesto forense firmado",
+        true,
+    );
     add("/api/catalog", "get", "Catálogo de planes", true);
     Json(json!({
         "openapi": "3.0.3",

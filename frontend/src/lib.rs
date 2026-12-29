@@ -12,6 +12,8 @@ const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Iniciar sesión — Sentinel Ledger</title>
+<link rel="manifest" href="/static/manifest.webmanifest" />
+<meta name="theme-color" content='#0f172a' />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -100,7 +102,9 @@ const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
   </details>
 </div>
 <script src="/static/auth.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/login.js"></script>
+<script src="/static/pwa.js"></script>
 </body>
 </html>"#;
 
@@ -110,6 +114,8 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Sentinel Ledger — Incidentes</title>
+<link rel="manifest" href="/static/manifest.webmanifest" />
+<meta name="theme-color" content='#0f172a' />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -127,21 +133,32 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 </header>
 <div class="container">
 <h2>Incidentes</h2>
-<form id="incident-search-form" class="actions">
-  <input type="search" id="search-q" placeholder="Buscar título o resumen" />
-  <select id="search-status">
+<div id="onboarding-card" class="card onboarding-card">
+  <strong>Primeros pasos</strong>
+  <ul>
+    <li>Revisa un incidente y su evidencia.</li>
+    <li>Registra una decisión con motivo y evidencia citada.</li>
+    <li>Agrega un comentario o adjunto al caso.</li>
+    <li>Invita a tu equipo en el Portal y configura 2FA.</li>
+    <li>Exporta decisiones en CSV/Excel o programa un reporte.</li>
+  </ul>
+  <button type="button" id="onboarding-dismiss" class="secondary">Entendido</button>
+</div>
+<form id="incident-search-form" class="actions" role="search">
+  <input type="search" id="search-q" placeholder="Buscar título o resumen" aria-label="Buscar incidentes por título o resumen" />
+  <select id="search-status" aria-label="Filtrar por estado">
     <option value="">Todos los estados</option>
     <option value="abierto">abierto</option>
     <option value="en_revision">en_revision</option>
     <option value="cerrado">cerrado</option>
   </select>
-  <select id="search-severity">
+  <select id="search-severity" aria-label="Filtrar por severidad">
     <option value="">Toda severidad</option>
     <option value="alta">alta</option>
     <option value="media">media</option>
     <option value="baja">baja</option>
   </select>
-  <input type="text" id="search-tag" placeholder="Etiqueta" />
+  <input type="text" id="search-tag" placeholder="Etiqueta" aria-label="Filtrar por etiqueta" />
   <button type="submit" id="search-submit">Buscar</button>
   <button type="button" id="search-clear" class="secondary">Limpiar</button>
 </form>
@@ -157,7 +174,10 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 </div>
 </div>
 <script src="/static/auth.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/incidents.js"></script>
+<script src="/static/onboarding.js"></script>
+<script src="/static/pwa.js"></script>
 </body>
 </html>"#;
 
@@ -167,6 +187,8 @@ const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Sentinel Ledger — Detalle del incidente</title>
+<link rel="manifest" href="/static/manifest.webmanifest" />
+<meta name="theme-color" content='#0f172a' />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -187,7 +209,9 @@ const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
 <div id="detail-body" class="card">Cargando...</div>
 </div>
 <script src="/static/auth.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/incident_detail.js"></script>
+<script src="/static/pwa.js"></script>
 </body>
 </html>"#;
 
@@ -197,6 +221,8 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Portal del cliente — Sentinel Ledger</title>
+<link rel="manifest" href="/static/manifest.webmanifest" />
+<meta name="theme-color" content='#0f172a' />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -331,9 +357,326 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <h2>Auditoría</h2>
 <div class="card" id="audit-list">Cargando...</div>
 </div>
+<div id="jobs-section" hidden>
+<h2>Salud de jobs en segundo plano</h2>
+<div class="card">
+  <div class="actions">
+    <button type="button" id="jobs-refresh" class="secondary">Actualizar jobs</button>
+  </div>
+  <p id="jobs-message" class="small" role="status"></p>
+  <div id="jobs-summary">Cargando...</div>
+  <h3>Jobs recientes</h3>
+  <div id="jobs-list">Cargando...</div>
+</div>
+</div>
 <div id="ai-section" hidden>
-<h2>Consumo de IA</h2>
+<h2>IA y modelo</h2>
 <div class="card" id="ai-usage">Cargando...</div>
+<div class="card" id="ai-settings-card">
+  <p class="small" id="ai-pricing"></p>
+  <form id="ai-settings-form" class="form-spaced">
+    <label>Modo de IA
+      <select id="ai-mode">
+        <option value="local">Local determinista (incluido)</option>
+        <option value="byo">Modelo propio BYO (incluido en Empresa/Corporativo)</option>
+        <option value="platform">Modelo gestionado plataforma (+USD 49/mes)</option>
+      </select>
+    </label>
+    <label>Base URL compatible OpenAI
+      <input type="text" id="ai-base-url" placeholder="https://api.tu-proveedor/v1" />
+    </label>
+    <label>Modelo
+      <input type="text" id="ai-model" />
+    </label>
+    <label>Modelo de embeddings (opcional)
+      <input type="text" id="ai-embedding-model" />
+    </label>
+    <label>API key (BYO; se guarda cifrada y no se vuelve a mostrar)
+      <input type="password" id="ai-api-key" autocomplete="off" />
+    </label>
+    <label>Presupuesto mensual de tokens
+      <input type="number" id="ai-budget" min="1" value="100000" />
+    </label>
+    <div class="actions">
+      <button type="submit" id="ai-settings-submit">Guardar configuración IA</button>
+      <button type="button" id="ai-addon-toggle" class="secondary">Activar/desactivar addon IA gestionada</button>
+    </div>
+  </form>
+  <p id="ai-settings-message" class="small" role="status"></p>
+</div>
+</div>
+<div id="soc-section" hidden>
+<h2>Centro de operaciones de seguridad (SOC)</h2>
+<div class="card" id="soc-overview">Cargando...</div>
+<div class="card">
+  <h3>Activos y agentes</h3>
+  <div id="soc-assets-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Hardening y protección</h3>
+  <div id="soc-hardening">Cargando...</div>
+  <div class="actions">
+    <button type="button" id="soc-remediate-all" class="secondary" data-soc-perm="incidents.write">Solicitar remediación en activos con hallazgos</button>
+  </div>
+  <p id="soc-remediate-message" class="small" role="status"></p>
+</div>
+<div class="card">
+  <h3>Descubrimiento de activos y métricas</h3>
+  <form id="soc-discovery-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>IP
+      <input type="text" id="soc-discovery-ip" placeholder="10.0.0.15" required />
+    </label>
+    <label>Hostname
+      <input type="text" id="soc-discovery-hostname" placeholder="switch-norte" />
+    </label>
+    <label>Fuente
+      <select id="soc-discovery-source">
+        <option value="manual">Manual</option>
+        <option value="snmp">SNMP</option>
+        <option value="netflow">NetFlow</option>
+        <option value="agent">Agente</option>
+      </select>
+    </label>
+    <button type="submit">Reportar activo descubierto</button>
+  </form>
+  <p id="soc-discovery-message" class="small" role="status"></p>
+  <div id="soc-discovery-list">Cargando...</div>
+  <h4>Muestras de métricas recientes (SNMP/NetFlow/agente)</h4>
+  <div id="soc-metrics-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Colectores SNMP/NetFlow y escaneo de red</h3>
+  <div id="soc-collectors-status" class="small">Cargando estado de colectores...</div>
+  <form id="soc-scan-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>Rango privado (CIDR, máx. /24)
+      <input type="text" id="soc-scan-cidr" placeholder="192.168.1.0/24" required />
+    </label>
+    <label>Puertos (coma)
+      <input type="text" id="soc-scan-ports" value="22,80,443,445,3389,161" />
+    </label>
+    <button type="submit">Lanzar escaneo controlado</button>
+  </form>
+  <p id="soc-scan-message" class="small" role="status"></p>
+  <div class="actions">
+    <button type="button" id="soc-scan-refresh" class="secondary">Actualizar escaneos</button>
+  </div>
+  <div id="soc-scans-list">Cargando...</div>
+  <h4>Objetivos SNMP v2c (poller UDP/161)</h4>
+  <form id="soc-snmp-form" class="form-spaced" data-soc-perm="company.manage">
+    <label>Nombre
+      <input type="text" id="soc-snmp-name" placeholder="Switch core" required />
+    </label>
+    <label>Host
+      <input type="text" id="soc-snmp-host" placeholder="192.168.1.2" required />
+    </label>
+    <label>Puerto
+      <input type="number" id="soc-snmp-port" min="1" max="65535" value="161" />
+    </label>
+    <label>Community (se guarda cifrada)
+      <input type="password" id="soc-snmp-community" autocomplete="off" required />
+    </label>
+    <label>Intervalo (segundos)
+      <input type="number" id="soc-snmp-interval" min="30" max="86400" value="300" />
+    </label>
+    <button type="submit">Añadir objetivo SNMP</button>
+  </form>
+  <p id="soc-snmp-message" class="small" role="status"></p>
+  <div id="soc-snmp-list">Cargando...</div>
+  <h4>Bindings NetFlow (IP exportadora por empresa)</h4>
+  <form id="soc-netflow-form" class="form-spaced" data-soc-perm="company.manage">
+    <label>Nombre
+      <input type="text" id="soc-netflow-name" placeholder="Router borde" required />
+    </label>
+    <label>IP exportadora
+      <input type="text" id="soc-netflow-ip" placeholder="192.168.1.1" required />
+    </label>
+    <button type="submit">Añadir binding NetFlow</button>
+  </form>
+  <p id="soc-netflow-message" class="small" role="status"></p>
+  <div id="soc-netflow-list">Cargando...</div>
+  <h4>Bindings Syslog (RFC3164/RFC5424 por IP exportadora)</h4>
+  <form id="soc-syslog-form" class="form-spaced" data-soc-perm="company.manage">
+    <label>Nombre
+      <input type="text" id="soc-syslog-name" placeholder="Firewall perimetral" required />
+    </label>
+    <label>IP exportadora
+      <input type="text" id="soc-syslog-ip" placeholder="192.168.1.10" required />
+    </label>
+    <button type="submit">Añadir binding Syslog</button>
+  </form>
+  <p id="soc-syslog-message" class="small" role="status"></p>
+  <div id="soc-syslog-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Hunting programado</h3>
+  <form id="soc-hunt-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>Nombre
+      <input type="text" id="soc-hunt-name" placeholder="Credential dumping" required />
+    </label>
+    <label>Hipótesis
+      <input type="text" id="soc-hunt-hypothesis" placeholder="Uso de mimikatz en estaciones" />
+    </label>
+    <label>Proceso observado (opcional)
+      <input type="text" id="soc-hunt-process" placeholder="mimikatz" />
+    </label>
+    <label>Frecuencia
+      <select id="soc-hunt-frequency">
+        <option value="">Manual</option>
+        <option value="daily">Diaria</option>
+        <option value="weekly">Semanal</option>
+        <option value="monthly">Mensual</option>
+      </select>
+    </label>
+    <button type="submit">Guardar hipótesis</button>
+  </form>
+  <p id="soc-hunt-message" class="small" role="status"></p>
+  <div id="soc-hunts-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Feeds de inteligencia (STIX/MISP/CSV)</h3>
+  <form id="soc-feed-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>Nombre
+      <input type="text" id="soc-feed-name" placeholder="Feeds C2" required />
+    </label>
+    <label>Tipo
+      <select id="soc-feed-type">
+        <option value="stix">STIX JSON</option>
+        <option value="misp">MISP JSON</option>
+        <option value="csv">CSV</option>
+      </select>
+    </label>
+    <label>URL del feed
+      <input type="url" id="soc-feed-url" placeholder="https://feeds.example/stix.json" required />
+    </label>
+    <button type="submit">Crear feed</button>
+  </form>
+  <p id="soc-feed-message" class="small" role="status"></p>
+  <div id="soc-feeds-list">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Playbooks SOAR y aprobaciones</h3>
+  <form id="soc-playbook-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>Nombre
+      <input type="text" id="soc-playbook-name" placeholder="Aislar activo comprometido" required />
+    </label>
+    <label>Disparador
+      <select id="soc-playbook-trigger">
+        <option value="ataque_confirmado">ataque_confirmado</option>
+        <option value="sospechoso">sospechoso</option>
+        <option value="any">any</option>
+        <option value="incident.created">incident.created</option>
+      </select>
+    </label>
+    <label>Severidad (vacío = cualquiera)
+      <select id="soc-playbook-severity">
+        <option value="">Cualquiera</option>
+        <option value="critica">crítica</option>
+        <option value="alta">alta</option>
+        <option value="media">media</option>
+        <option value="baja">baja</option>
+      </select>
+    </label>
+    <div>
+      <strong>Pasos del playbook</strong>
+      <div id="soc-playbook-builder"></div>
+      <div class="actions">
+        <button type="button" id="soc-playbook-add-step" class="secondary">Añadir paso</button>
+      </div>
+      <p class="small">Editor visual: cada paso permite elegir acción, argumentos, reintentos (0-5) y una condición <code>when</code> opcional en JSON (por ejemplo <code>{"previous_status":"completed"}</code> o <code>{"severity":"alta"}</code>). Las acciones destructivas requieren aprobación humana; las ejecuciones se pueden revertir desde la lista de ejecuciones.</p>
+    </div>
+    <details>
+      <summary>JSON avanzado de pasos</summary>
+      <label>Pasos (JSON)
+        <textarea id="soc-playbook-steps" rows="4">[{"action":"tag_incident","args":{"tags":["revisar"]}}]</textarea>
+      </label>
+      <p class="small">Si editas el JSON avanzado se vacía el editor visual y se usará este JSON al crear el playbook.</p>
+    </details>
+    <button type="submit">Crear playbook</button>
+  </form>
+  <p class="small">Acciones: <code>webhook</code>, <code>notify</code>, <code>tag_incident</code> (args.tags), <code>block_ip</code> (args.ip pública), <code>isolate_asset</code>/<code>restore_network</code>/<code>command</code> (args.asset_id, args.command_type), <code>kill_process</code> (args.asset_id, args.pid/name). Opcional: <code>retries</code> (0-5) y <code>when</code> (objeto JSON) por paso.</p>
+  <p id="soc-playbook-message" class="small" role="status"></p>
+  <div class="form-spaced">
+    <label>ID de incidente para ejecutar o simular (opcional)
+      <input type="text" id="soc-playbook-incident" placeholder="INC-001" />
+    </label>
+    <p class="small">La simulación (dry-run) calcula qué pasos se ejecutarían y cuáles requieren aprobación sin persistir cambios ni ejecutar acciones.</p>
+  </div>
+  <div id="soc-playbook-dryrun-result" class="small" role="status">Aún no se ha simulado ningún playbook.</div>
+  <div id="soc-playbooks-list">Cargando...</div>
+  <h4>Ejecuciones y aprobaciones pendientes</h4>
+  <div id="soc-playbook-runs">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Detección Sigma y UEBA</h3>
+  <form id="soc-sigma-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>Regla Sigma (YAML)
+      <textarea id="soc-sigma-yaml" rows="7" placeholder="title: PowerShell cifrado&#10;logsource:&#10;  category: process_creation&#10;detection:&#10;  selection:&#10;    CommandLine|contains: '-enc'&#10;  condition: selection&#10;level: high"></textarea>
+    </label>
+    <button type="submit">Importar regla Sigma</button>
+  </form>
+  <p id="soc-sigma-message" class="small" role="status"></p>
+  <form id="soc-sigma-backtest-form" class="form-spaced" data-soc-perm="incidents.write">
+    <h4>Backtest contra telemetría histórica</h4>
+    <div class="actions">
+      <label>Días hacia atrás
+        <input type="number" id="soc-sigma-backtest-days" class="field-inline" min="1" max="90" value="30" />
+      </label>
+      <label>Límite de eventos
+        <input type="number" id="soc-sigma-backtest-limit" class="field-inline" min="1" max="5000" value="1000" />
+      </label>
+    </div>
+    <button type="submit" id="soc-sigma-backtest-submit" class="secondary">Probar regla actual contra historial</button>
+  </form>
+  <div id="soc-sigma-backtest-results" class="small" role="status"></div>
+  <div class="actions">
+    <button type="button" id="soc-ueba-refresh" class="secondary" data-soc-perm="incidents.write">Analizar anomalías UEBA</button>
+    <button type="button" id="soc-ueba-incidents" class="secondary" data-soc-perm="incidents.write">Crear incidentes UEBA</button>
+  </div>
+  <p id="soc-ueba-message" class="small" role="status"></p>
+  <form id="soc-ueba-settings-form" class="form-spaced" data-soc-perm="incidents.write">
+    <label>Sensibilidad UEBA (0.5 - 5.0; mayor = más sensible)
+      <input type="number" id="soc-ueba-sensitivity" min="0.5" max="5" step="0.1" value="1" />
+    </label>
+    <label>Días de línea base por tenant (1 - 30)
+      <input type="number" id="soc-ueba-baseline-days" min="1" max="30" value="7" />
+    </label>
+    <button type="submit">Guardar configuración UEBA</button>
+  </form>
+  <p id="soc-ueba-settings-message" class="small" role="status"></p>
+  <div id="soc-ueba-list">Cargando...</div>
+  <h4>Supresiones UEBA (falsos positivos)</h4>
+  <div id="soc-ueba-suppressions">Cargando...</div>
+</div>
+<div class="card">
+  <h3>Forense y cadena de custodia</h3>
+  <p class="small">La recolección se solicita desde el detalle de un incidente. Aquí se verifica la integridad SHA-256 y firma HMAC, la cadena de custodia encadenada, se sella el manifiesto (WORM en S3 si está configurado) y se exporta.</p>
+  <p id="soc-forensics-message" class="small" role="status"></p>
+  <div id="soc-forensics-list">Cargando...</div>
+</div>
+</div>
+<div id="security-admin-section" hidden>
+<h2>Seguridad autónoma</h2>
+<div class="card">
+  <form id="security-policy-form" class="form-spaced">
+    <label>Modo de contención
+      <select id="security-mode">
+        <option value="enforce">enforce (detectar, bloquear y aislar)</option>
+        <option value="monitor">monitor (solo detectar y registrar)</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="security-auto-block" checked /> Bloquear IPs automáticamente</label>
+    <label><input type="checkbox" id="security-auto-disable" /> Desactivar usuarios automáticamente</label>
+    <div class="actions">
+      <button type="submit" id="security-policy-submit">Guardar política</button>
+      <button type="button" id="security-detect-now" class="secondary">Ejecutar detección ahora</button>
+    </div>
+  </form>
+  <p id="security-message" class="small" role="status"></p>
+  <h3>Entidades bloqueadas</h3>
+  <div id="security-blocked-list">Cargando...</div>
+  <h3>Eventos de seguridad recientes</h3>
+  <div id="security-events-list">Cargando...</div>
+</div>
 </div>
 <div id="gdpr-section" hidden>
 <h2>Datos y privacidad</h2>
@@ -351,6 +694,86 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
     <button type="submit" class="danger">Eliminar empresa y todos sus datos</button>
   </form>
   <p id="gdpr-message" class="small" role="status"></p>
+</div>
+</div>
+<div id="analytics-section" hidden>
+<h2>Panel de métricas</h2>
+<div class="card" id="analytics-overview">Cargando...</div>
+</div>
+<div id="reports-section" hidden>
+<h2>Reportes ejecutivos programados</h2>
+<div class="card">
+  <form id="report-schedule-form" class="form-spaced">
+    <label>Frecuencia
+      <select id="report-frequency">
+        <option value="daily">Diaria</option>
+        <option value="weekly" selected>Semanal</option>
+        <option value="monthly">Mensual</option>
+      </select>
+    </label>
+    <label>Email destinatario
+      <input type="email" id="report-email" required />
+    </label>
+    <button type="submit" id="report-schedule-submit">Programar reporte</button>
+  </form>
+  <p id="report-message" class="small" role="status"></p>
+  <div id="report-schedules-list">Cargando...</div>
+</div>
+</div>
+<div id="notifications-section" hidden>
+<h2>Canales de notificación</h2>
+<div class="card">
+  <form id="notification-form" class="form-spaced">
+    <label>Canal
+      <select id="notification-kind">
+        <option value="slack">Slack</option>
+        <option value="teams">Teams</option>
+        <option value="email">Email</option>
+      </select>
+    </label>
+    <label>Destino (URL o email)
+      <input type="text" id="notification-destination" required />
+    </label>
+    <label>Eventos separados por coma (vacío = todos)
+      <input type="text" id="notification-events" placeholder="decision.created, incident.created" />
+    </label>
+    <button type="submit" id="notification-submit">Crear canal</button>
+  </form>
+  <p id="notification-message" class="small" role="status"></p>
+  <div id="notifications-list">Cargando...</div>
+</div>
+</div>
+<div id="rules-section" hidden>
+<h2>Reglas de ingesta</h2>
+<div class="card">
+  <form id="ingest-rule-form" class="form-spaced">
+    <label>Nombre<input type="text" id="rule-name" required /></label>
+    <label>Fuente (vacío = cualquiera)<input type="text" id="rule-source" placeholder="wazuh, elastic..." /></label>
+    <label>Título contiene<input type="text" id="rule-title" /></label>
+    <label>Severidad override
+      <select id="rule-severity"><option value="">Sin cambio</option><option value="alta">alta</option><option value="media">media</option><option value="baja">baja</option></select>
+    </label>
+    <label>Etiquetas separadas por coma<input type="text" id="rule-tags" /></label>
+    <button type="submit" id="rule-submit">Crear regla</button>
+  </form>
+  <p id="rule-message" class="small" role="status"></p>
+  <div id="rules-list">Cargando...</div>
+</div>
+</div>
+<div id="templates-section" hidden>
+<h2>Plantillas de caso</h2>
+<div class="card">
+  <form id="template-form" class="form-spaced">
+    <label>Nombre<input type="text" id="template-name" required /></label>
+    <label>Prefijo de título<input type="text" id="template-prefix" /></label>
+    <label>Severidad por defecto
+      <select id="template-severity"><option value="alta">alta</option><option value="media" selected>media</option><option value="baja">baja</option></select>
+    </label>
+    <label>Etiquetas separadas por coma<input type="text" id="template-tags" /></label>
+    <button type="submit" id="template-submit">Crear plantilla</button>
+  </form>
+  <p id="template-message" class="small" role="status"></p>
+  <div id="templates-list">Cargando...</div>
 </div>
 </div>
 <div id="exports-section" hidden>
@@ -379,7 +802,9 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 </div>
 </div>
 <script src="/static/auth.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/portal.js"></script>
+<script src="/static/pwa.js"></script>
 </body>
 </html>"#;
 
@@ -428,6 +853,26 @@ pub fn static_asset(name: &str) -> Option<(&'static str, &'static str)> {
         "portal.js" => Some((
             "application/javascript; charset=utf-8",
             include_str!("../static/portal.js"),
+        )),
+        "i18n.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/i18n.js"),
+        )),
+        "onboarding.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/onboarding.js"),
+        )),
+        "pwa.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/pwa.js"),
+        )),
+        "sw.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_str!("../static/sw.js"),
+        )),
+        "manifest.webmanifest" => Some((
+            "application/manifest+json; charset=utf-8",
+            include_str!("../static/manifest.webmanifest"),
         )),
         _ => None,
     }

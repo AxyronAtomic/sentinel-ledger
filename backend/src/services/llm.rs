@@ -65,11 +65,12 @@ async fn log_usage(
     output_tokens: i64,
     cost_usd: f64,
     status: &str,
+    billing_mode: &str,
 ) {
     if let Err(err) = sqlx::query(
         "INSERT INTO ai_usage
-            (id, company_id, incident_id, provider, model, input_tokens, output_tokens, cost_usd, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            (id, company_id, incident_id, provider, model, input_tokens, output_tokens, cost_usd, status, billing_mode)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(Uuid::new_v4().to_string())
     .bind(company_id)
@@ -80,6 +81,7 @@ async fn log_usage(
     .bind(output_tokens)
     .bind(cost_usd)
     .bind(status)
+    .bind(billing_mode)
     .execute(&state.pool)
     .await
     {
@@ -109,7 +111,8 @@ pub async fn analyze_incident(
     evidences: &[Evidence],
 ) -> AnalystSummary {
     let available = crate::services::analyst::analyst_is_available();
-    let Some(config) = state.config.llm.as_ref() else {
+    let ai = crate::services::ai_config::effective_ai(state, company_id).await;
+    let Some(api_key) = ai.api_key.as_deref() else {
         return crate::services::analyst::analyst_summary(incident_id, evidences, available);
     };
     if !available {
@@ -127,17 +130,18 @@ pub async fn analyze_incident(
     .fetch_one(&state.pool)
     .await
     .unwrap_or(0);
-    if used >= config.monthly_token_budget {
+    if used >= ai.monthly_token_budget {
         log_usage(
             state,
             company_id,
             incident_id,
             "llm",
-            &config.model,
+            &ai.model,
             0,
             0,
             0.0,
             "budget_exceeded",
+            &ai.billing_mode,
         )
         .await;
         return fallback_with_note(
@@ -173,18 +177,18 @@ pub async fn analyze_incident(
         ));
     }
     let request_body = json!({
-        "model": config.model,
+        "model": ai.model,
         "temperature": 0.0,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt}
         ]
     });
-    let endpoint = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+    let endpoint = format!("{}/chat/completions", ai.base_url.trim_end_matches('/'));
     let response = match state
         .http
         .post(&endpoint)
-        .bearer_auth(&config.api_key)
+        .bearer_auth(api_key)
         .json(&request_body)
         .send()
         .await
@@ -198,11 +202,12 @@ pub async fn analyze_incident(
                 company_id,
                 incident_id,
                 "llm",
-                &config.model,
+                &ai.model,
                 tokens,
                 0,
                 0.0,
                 "error",
+                &ai.billing_mode,
             )
             .await;
             return fallback_with_note(evidences, incident_id, available, "");
@@ -218,11 +223,12 @@ pub async fn analyze_incident(
             company_id,
             incident_id,
             "llm",
-            &config.model,
+            &ai.model,
             tokens,
             0,
             0.0,
             "error",
+            &ai.billing_mode,
         )
         .await;
         return fallback_with_note(evidences, incident_id, available, "");
@@ -244,8 +250,8 @@ pub async fn analyze_incident(
         .and_then(|usage| usage.get("completion_tokens"))
         .and_then(Value::as_i64)
         .unwrap_or_else(|| estimate_tokens(content));
-    let cost_usd = (input_tokens as f64 / 1_000_000.0) * config.input_usd_per_1m
-        + (output_tokens as f64 / 1_000_000.0) * config.output_usd_per_1m;
+    let cost_usd = (input_tokens as f64 / 1_000_000.0) * ai.input_usd_per_1m
+        + (output_tokens as f64 / 1_000_000.0) * ai.output_usd_per_1m;
     let parsed: Option<Value> = serde_json::from_str(strip_fence(content)).ok();
     let Some(parsed) = parsed.filter(|value| value.is_object()) else {
         log_usage(
@@ -253,11 +259,12 @@ pub async fn analyze_incident(
             company_id,
             incident_id,
             "llm",
-            &config.model,
+            &ai.model,
             input_tokens,
             output_tokens,
             cost_usd,
             "invalid_output",
+            &ai.billing_mode,
         )
         .await;
         return fallback_with_note(evidences, incident_id, available, "");
@@ -277,11 +284,12 @@ pub async fn analyze_incident(
         company_id,
         incident_id,
         "llm",
-        &config.model,
+        &ai.model,
         input_tokens,
         output_tokens,
         cost_usd,
         "ok",
+        &ai.billing_mode,
     )
     .await;
     AnalystSummary {

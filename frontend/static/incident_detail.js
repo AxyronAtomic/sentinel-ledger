@@ -117,10 +117,20 @@ function renderDetail(data) {
       '<p><strong>Creado:</strong> ' + auth.escapeHtml(auth.formatDate(data.incident.created_at)) + '</p>' +
       (data.incident.closed_at ? '<p><strong>Cerrado:</strong> ' + auth.escapeHtml(auth.formatDate(data.incident.closed_at)) + '</p>' : '') +
       '<p><strong>Resumen:</strong> ' + auth.escapeHtml(data.incident.summary) + '</p>' +
+      '<p><strong>Veredicto:</strong> ' + auth.escapeHtml(data.incident.verdict || 'indeterminado') +
+      (data.incident.verdict_confidence ? ' (confianza ' + Number(data.incident.verdict_confidence).toFixed(2) + ')' : '') +
+      (data.incident.quarantined ? ' — CUARENTENA' : '') + '</p>' +
+      (data.incident.verdict_reason ? '<p><strong>Motivo:</strong> ' + auth.escapeHtml(data.incident.verdict_reason) + '</p>' : '') +
       '<div class="actions"><button type="button" id="report-pdf" class="secondary">Descargar reporte PDF</button>' +
-      '<button type="button" id="timeline-load" class="secondary">Ver línea de tiempo</button></div>' +
+      '<button type="button" id="timeline-load" class="secondary">Ver línea de tiempo</button>' +
+      '<button type="button" id="rag-load" class="secondary">Análisis con precedentes (RAG)</button>' +
+      '<button type="button" id="related-load" class="secondary">Casos relacionados</button>' +
+      '<button type="button" id="classify-now" class="secondary">Reevaluar veredicto</button>' +
+      '<button type="button" id="containment-load" class="secondary">Acciones de contención</button></div>' +
     '</div>' +
     '<div id="timeline-box" class="card" hidden></div>' +
+    '<div id="rag-box" class="card" hidden></div>' +
+    '<div id="security-box" class="card" hidden></div>' +
     '<h2>Comentarios</h2><div class="card">' + commentsTable(data.comments || []) +
       '<label>Nuevo comentario<br/><textarea id="comment-body" rows="2"></textarea></label>' +
       '<div class="actions"><button type="button" id="comment-submit">Agregar comentario</button></div>' +
@@ -174,12 +184,16 @@ function renderDetail(data) {
   document.getElementById('incident-update').addEventListener('click', updateIncident);
   document.getElementById('report-pdf').addEventListener('click', downloadReportPdf);
   document.getElementById('timeline-load').addEventListener('click', loadTimeline);
+  document.getElementById('rag-load').addEventListener('click', loadRagAnalysis);
+  document.getElementById('related-load').addEventListener('click', loadRelated);
+  document.getElementById('classify-now').addEventListener('click', classifyIncidentNow);
+  document.getElementById('containment-load').addEventListener('click', loadContainment);
   const canWrite = currentUser && (currentUser.role === 'analista' || currentUser.role === 'administrador');
   const submitButton = document.getElementById('decision-submit');
   if (!canWrite) {
     submitButton.disabled = true;
     submitButton.title = 'Requiere rol analista o administrador';
-    ['comment-submit', 'attachment-upload', 'incident-update'].forEach(function (id) {
+    ['comment-submit', 'attachment-upload', 'incident-update', 'classify-now'].forEach(function (id) {
       const element = document.getElementById(id);
       if (element) element.disabled = true;
     });
@@ -390,5 +404,83 @@ async function loadTimeline() {
       : '<p class="empty">Sin eventos.</p>';
   } catch (error) {
     box.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudo cargar la línea de tiempo.') + '</p>';
+  }
+}
+
+
+async function loadRagAnalysis() {
+  const box = document.getElementById('rag-box');
+  box.hidden = false;
+  box.innerHTML = '<p class="small">Analizando con precedentes...</p>';
+  try {
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId) + '/analysis/rag', { method: 'POST', body: '{}' });
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo generar el análisis RAG.'));
+    const data = await response.json();
+    const analysis = data.analysis;
+    box.innerHTML = '<h3>Análisis con precedentes</h3><p>' + auth.escapeHtml(analysis.summary) + '</p>' +
+      '<p class="small">Documentos usados como contexto: ' + auth.escapeHtml(data.context_documents) +
+      ' · Decisiones relacionadas: ' + auth.escapeHtml(data.related_decisions) + '</p>' +
+      '<h4>Hechos</h4>' + claimsList(analysis.facts || [], 'Sin hechos.');
+  } catch (error) {
+    box.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudo generar el análisis RAG.') + '</p>';
+  }
+}
+
+async function loadRelated() {
+  const box = document.getElementById('rag-box');
+  box.hidden = false;
+  box.innerHTML = '<p class="small">Buscando casos relacionados...</p>';
+  try {
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId) + '/related');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudieron cargar los relacionados.'));
+    const data = await response.json();
+    const incidents = (data.related_incidents || []).map(function (item) {
+      return '<li><a href="/incident/' + encodeURIComponent(item.incident_id) + '">' + auth.escapeHtml(item.incident_id) + '</a> — ' + auth.escapeHtml(item.title) + '</li>';
+    }).join('');
+    const decisions = (data.related_decisions || []).map(function (item) {
+      return '<li>' + auth.escapeHtml(item.incident_id) + ' — ' + auth.escapeHtml(item.action) + ': ' + auth.escapeHtml(item.reason) + '</li>';
+    }).join('');
+    box.innerHTML = '<h3>Casos relacionados</h3><ul>' + (incidents || '<li>Ninguno</li>') + '</ul>' +
+      '<h3>Decisiones históricas</h3><ul>' + (decisions || '<li>Ninguna</li>') + '</ul>';
+  } catch (error) {
+    box.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudieron cargar los relacionados.') + '</p>';
+  }
+}
+
+
+async function classifyIncidentNow() {
+  const box = document.getElementById('security-box');
+  box.hidden = false;
+  box.innerHTML = '<p class="small">Evaluando veredicto...</p>';
+  try {
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId) + '/classify', { method: 'POST', body: '{}' });
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo clasificar el incidente.'));
+    const data = await response.json();
+    box.innerHTML = '<p><strong>Veredicto:</strong> ' + auth.escapeHtml(data.verdict) + ' (' +
+      Number(data.confidence).toFixed(2) + ')</p><p>' + auth.escapeHtml(data.reason) + '</p>';
+    await loadIncident();
+  } catch (error) {
+    box.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudo clasificar el incidente.') + '</p>';
+  }
+}
+
+async function loadContainment() {
+  const box = document.getElementById('security-box');
+  box.hidden = false;
+  box.innerHTML = '<p class="small">Cargando acciones...</p>';
+  try {
+    const response = await auth.authFetch('/api/incidents/' + encodeURIComponent(incidentId) + '/containment');
+    if (!response.ok) throw new Error(await auth.readError(response, 'No se pudieron cargar las acciones.'));
+    const actions = await response.json();
+    box.innerHTML = actions.length
+      ? '<table><thead><tr><th>Acción</th><th>Objetivo</th><th>Estado</th><th>Ejecutado por</th><th>Fecha</th></tr></thead><tbody>' +
+        actions.map(function (action) {
+          return '<tr><td>' + auth.escapeHtml(action.action_type) + '</td><td>' + auth.escapeHtml(action.target) + '</td><td>' +
+            auth.escapeHtml(action.status) + '</td><td>' + auth.escapeHtml(action.executed_by) + '</td><td>' +
+            auth.escapeHtml(auth.formatDate(action.created_at)) + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="empty">Sin acciones de contención.</p>';
+  } catch (error) {
+    box.innerHTML = '<p class="error">' + auth.escapeHtml(error.message || 'No se pudieron cargar las acciones.') + '</p>';
   }
 }

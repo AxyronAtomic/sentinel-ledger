@@ -48,6 +48,15 @@ async fn main() {
         .parse()
         .unwrap_or_else(|_| panic!("SENTINEL_LEDGER_ADDR inválida: {addr_text}"));
     let state = AppState::new(pool, config);
+    if let Some(listen) = state.config.netflow_listen.clone() {
+        backend::handlers::secops_collectors::spawn_netflow_listener(state.clone(), listen);
+    }
+    if let Some(listen) = state.config.syslog_udp_listen.clone() {
+        backend::handlers::secops_syslog::spawn_syslog_udp_listener(state.clone(), listen);
+    }
+    if let Some(listen) = state.config.syslog_tcp_listen.clone() {
+        backend::handlers::secops_syslog::spawn_syslog_tcp_listener(state.clone(), listen);
+    }
     spawn_background_worker(state.clone());
 
     tracing::info!(%addr, "Sentinel Ledger backend escuchando");
@@ -74,19 +83,28 @@ fn spawn_background_worker(state: AppState) {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
-            match backend::handlers::exports::run_due_exports(&state.pool).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "exportaciones programadas generadas"),
-                Err(err) => tracing::error!(error = %err, "falló el worker de exportaciones"),
+            for job_type in [
+                "export.run",
+                "webhook.retry",
+                "maintenance.cleanup",
+                "reports.due",
+                "security.detect",
+                "monitoring.run",
+                "hunts.run",
+                "threat_intel.feeds",
+                "ueba.analyze",
+                "snmp.poll",
+            ] {
+                if let Err(err) =
+                    backend::handlers::jobs::enqueue_if_absent(&state.pool, job_type).await
+                {
+                    tracing::error!(error = %err, job_type, "no se pudo encolar job");
+                }
             }
-            let retried = backend::services::outbound::retry_failed_deliveries(&state).await;
-            if retried > 0 {
-                tracing::info!(retried, "webhooks salientes reintentados");
-            }
-            match backend::handlers::maintenance::run_cleanup(&state.pool).await {
+            match backend::handlers::jobs::process_jobs(&state, 20).await {
                 Ok(0) => {}
-                Ok(count) => tracing::info!(count, "registros vencidos limpiados"),
-                Err(err) => tracing::error!(error = %err, "falló la limpieza periódica"),
+                Ok(count) => tracing::info!(count, "jobs procesados"),
+                Err(err) => tracing::error!(error = %err, "falló el worker de jobs"),
             }
         }
     });

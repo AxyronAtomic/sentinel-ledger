@@ -35,12 +35,30 @@ button.secondary { background: #e2e8f0; color: #0f172a; }
 button.danger { background: #b91c1c; }
 button:disabled { opacity: 0.6; cursor: not-allowed; }
 input, select, textarea { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; margin-top: 0.25rem; background: #fff; }
+input.field-inline { width: 120px; }
 label { display: block; margin-bottom: 0.75rem; font-size: 0.875rem; color: #334155; }
 .login-card { max-width: 420px; margin: 0 auto 1rem; }
 details.card summary { cursor: pointer; font-weight: 600; color: #0f172a; }
 .error { color: #b91c1c; margin-top: 0.5rem; }
 .success { color: #065f46; margin-top: 0.5rem; }
 .actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin-top: 0.5rem; }
+.actions label { margin-bottom: 0; }
+.field-inline { max-width: 140px; }
 .mt-1 { margin-top: 1rem; }
 .form-spaced { margin-top: 1rem; }
 .select-multi { min-height: 90px; }
+
+@media (prefers-color-scheme: dark) {
+  body { background: #0b1220; color: #e2e8f0; }
+  header { background: #111b2e; border-color: #1e293b; }
+  .container, .card, .auth-wrap { color: #e2e8f0; }
+  .card { background: #111b2e; border-color: #1e293b; box-shadow: none; }
+  .topbar { background: #0f172a; border-color: #1e293b; }
+  input, select, textarea { background: #0b1220; color: #e2e8f0; border-color: #334155; }
+  table th, table td { border-color: #1e293b; }
+  a { color: #7dd3fc; }
+  .user-chip { background: #1e293b; color: #e2e8f0; }
+  .empty { color: #94a3b8; }
+}
+.onboarding-card { border-left: 4px solid #2563eb; }
+.onboarding-card ul { margin: 0.5rem 0; padding-left: 1.25rem; }

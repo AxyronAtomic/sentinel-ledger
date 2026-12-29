@@ -168,8 +168,19 @@ fn client_key(req: &Request) -> String {
 }
 
 pub async fn limit_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let key = format!("{}:{}", req.uri().path(), client_key(&req));
+    let client = client_key(&req);
+    let path = req.uri().path().to_string();
+    let key = format!("{}:{}", path, client);
     if !state.rate_limiter.check(&key).await {
+        crate::security::detection::record_event(
+            &state.pool,
+            None,
+            &client,
+            "rate_limited",
+            &path,
+            serde_json::json!({}),
+        )
+        .await;
         state
             .metrics
             .auth_events

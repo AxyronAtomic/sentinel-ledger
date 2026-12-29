@@ -39,6 +39,7 @@ pub struct MeResponse {
     pub company: super::company::Company,
     pub custom_role_id: Option<String>,
     pub two_factor_enabled: bool,
+    pub permissions: Vec<String>,
     pub created_at: DateTime<Utc>,
 }
 
