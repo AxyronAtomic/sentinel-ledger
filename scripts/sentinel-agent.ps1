@@ -27,7 +27,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:AgentVersion = '1.2.0'
+$script:AgentVersion = '1.3.0'
 
 if ($Version) {
     Write-Output "sentinel-agent $($script:AgentVersion)"
@@ -426,6 +426,22 @@ function Invoke-AgentForensics {
     [void]$artifacts.Add([ordered]@{
         type = 'memory_overview'; collected_at = $collectedAt;
         data = @(Get-SafeData { Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory | ConvertTo-Json -Depth 2; Get-CimInstance Win32_PageFileUsage | Select-Object Name, AllocatedBaseSize, CurrentUsage | ConvertTo-Json -Depth 2 } 20)
+    })
+    $toolNames = @('powershell.exe', 'pwsh', 'curl.exe', 'Get-WinEvent', 'Get-NetTCPConnection',
+        'New-NetFirewallRule', 'Get-MpComputerStatus', 'Update-MpSignature', 'Get-Disk', 'Get-Volume',
+        'Get-ScheduledTask', 'Get-LocalUser', 'wbadmin', 'vssadmin', 'diskpart', 'procdump', 'winpmem', 'sysinternals')
+    $toolInventory = foreach ($toolName in $toolNames) {
+        $found = Get-Command -Name $toolName -ErrorAction SilentlyContinue
+        if ($found) {
+            $location = if ($found.Source) { $found.Source } else { $found.Name }
+            "$toolName=$location"
+        } else {
+            "$toolName=MISSING"
+        }
+    }
+    [void]$artifacts.Add([ordered]@{
+        type = 'tool_inventory'; collected_at = $collectedAt;
+        data = @($toolInventory)
     })
 
     return [ordered]@{

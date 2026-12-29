@@ -16,6 +16,9 @@ param(
     [string]$AgentFile = '',
     [string]$ExpectedSha256 = '',
     [switch]$RequireSignature,
+    [ValidateSet('minimal', 'standard', 'forensics')]
+    [string]$ToolsProfile = 'forensics',
+    [switch]$SkipTools,
     [switch]$Uninstall
 )
 
@@ -74,6 +77,17 @@ if ($sig.Status -eq 'Valid') {
     throw "Se requiere firma Authenticode válida para $AgentFile (estado: $($sig.Status))"
 } else {
     Write-Warning "El agente se instalará sin firma Authenticode válida (estado: $($sig.Status))"
+}
+
+if (-not $SkipTools) {
+    $toolsScript = Join-Path $scriptDir 'install-agent-tools.ps1'
+    if (Test-Path -LiteralPath $toolsScript) {
+        & $toolsScript -Profile $ToolsProfile
+    } else {
+        Write-Warning "No se encontró $toolsScript; instala manualmente las dependencias del agente"
+    }
+} else {
+    Write-Output 'Instalación automática de herramientas omitida (-SkipTools)'
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

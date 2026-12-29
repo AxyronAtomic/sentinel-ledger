@@ -17,6 +17,8 @@ SIGNATURE=""
 PUBKEY=""
 REQUIRE_SIGNATURE=0
 AGENT_FILE=""
+TOOLS_PROFILE="${SENTINEL_AGENT_TOOLS_PROFILE:-forensics}"
+SKIP_TOOLS=0
 
 usage() {
   cat <<'USAGE'
@@ -32,6 +34,9 @@ Uso: install-sentinel-agent-macos.sh --server URL --token agt_... [opciones]
   --signature FILE      Firma detached (GPG/OpenSSL) del agente
   --key FILE            Clave pública para verificar la firma
   --require-signature   Exigir firma válida antes de instalar
+  --tools-profile minimal|standard|forensics
+                        Herramientas a instalar automáticamente (por defecto forensics)
+  --skip-tools          No instalar dependencias/herramientas del host
   -h, --help            Mostrar ayuda
 USAGE
 }
@@ -49,6 +54,8 @@ while [ $# -gt 0 ]; do
     --signature) SIGNATURE="${2:-}"; shift 2 ;;
     --key) PUBKEY="${2:-}"; shift 2 ;;
     --require-signature) REQUIRE_SIGNATURE=1; shift ;;
+    --tools-profile) TOOLS_PROFILE="${2:-}"; shift 2 ;;
+    --skip-tools) SKIP_TOOLS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Argumento desconocido: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -71,6 +78,10 @@ if ! [[ "$INTERVAL" =~ ^[0-9]+$ ]] || [ "$INTERVAL" -lt 5 ]; then
   echo "--interval debe ser un entero >= 5" >&2
   exit 2
 fi
+case "$TOOLS_PROFILE" in
+  minimal|standard|forensics) ;;
+  *) echo "--tools-profile inválido; usa minimal, standard o forensics" >&2; exit 2 ;;
+esac
 if [ "$(id -u)" -ne 0 ]; then
   echo "Ejecuta este instalador como root (sudo)" >&2
   exit 1
@@ -91,6 +102,17 @@ if [ "${#VERIFY_ARGS[@]}" -gt 0 ]; then
   bash "$SCRIPT_DIR/verify-agent-artifact.sh" "$SRC_AGENT" "${VERIFY_ARGS[@]}"
 else
   echo "ADVERTENCIA: instalando agente sin verificar --sha256 ni firma" >&2
+fi
+
+TOOLS_SCRIPT="$SCRIPT_DIR/install-agent-tools.sh"
+if [ "$SKIP_TOOLS" != "1" ]; then
+  if [ -f "$TOOLS_SCRIPT" ]; then
+    bash "$TOOLS_SCRIPT" --profile "$TOOLS_PROFILE"
+  else
+    echo "ADVERTENCIA: no se encontró $TOOLS_SCRIPT; instala manualmente las herramientas del agente" >&2
+  fi
+else
+  echo "Instalación automática de herramientas omitida (--skip-tools)"
 fi
 
 install -d -m 0755 /usr/local/bin

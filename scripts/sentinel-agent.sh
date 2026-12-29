@@ -15,7 +15,7 @@
 # (SENTINEL_AGENT_ENV_FILE); el instalador systemd la crea con permisos 0600.
 set -euo pipefail
 
-SENTINEL_AGENT_VERSION="1.2.0"
+SENTINEL_AGENT_VERSION="1.3.0"
 ENV_FILE="${SENTINEL_AGENT_ENV_FILE:-/etc/sentinel-agent/agent.env}"
 if [ -z "${AGENT_TOKEN:-}" ] && [ -f "$ENV_FILE" ]; then
   set -a
@@ -402,7 +402,7 @@ run_scan_vulnerabilities() {
 
 run_collect_forensics() {
   python3 - <<'PY'
-import json, platform, socket, subprocess, datetime
+import json, platform, shutil, socket, subprocess, datetime
 
 def run(cmd):
     try:
@@ -432,6 +432,7 @@ if is_macos:
         {"type": "disk_layout", "collected_at": collected_at, "data": run("diskutil list 2>/dev/null; df -h 2>/dev/null")},
         {"type": "memory_overview", "collected_at": collected_at, "data": run("vm_stat 2>/dev/null | head -n 80; sysctl vm.swapusage 2>/dev/null")},
     ]
+    tool_names = ["python3", "curl", "ps", "pkill", "lsof", "netstat", "pfctl", "socketfilterfw", "diskutil", "log", "plutil", "kmutil", "mdatp", "clamscan", "freshclam", "dcfldd", "fls", "mmls", "icat", "avml", "volatility3"]
 else:
     artifacts = [
         {"type": "host_metadata", "collected_at": collected_at, "data": [
@@ -447,10 +448,16 @@ else:
         {"type": "accounts_and_keys", "collected_at": collected_at, "data": run("cat /etc/passwd 2>/dev/null; echo '--- sudoers ---'; grep -Rhv '^#' /etc/sudoers /etc/sudoers.d 2>/dev/null | head -n 100; echo '--- authorized_keys ---'; find /root /home -maxdepth 3 -name authorized_keys -type f -exec sh -c 'echo \"== $1 ==\"; cat \"$1\"' _ {} \\; 2>/dev/null | head -n 200")},
         {"type": "mounts", "collected_at": collected_at, "data": run("cat /proc/mounts 2>/dev/null | head -n 100")},
         {"type": "kernel_modules", "collected_at": collected_at, "data": run("lsmod 2>/dev/null | head -n 200")},
-        {"type": "pid1_environment", "collected_at": collected_at, "data": run("tr '\\0' '\\n' < /proc/1/environ 2>/dev/null | head -100")},
+        {"type": "pid1_environment", "collected_at": collected_at, "data": run("tr '\\0' '\\n' < /proc/1/environ 2>/dev/null | head -n 100")},
         {"type": "disk_layout", "collected_at": collected_at, "data": run("lsblk -a -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS 2>/dev/null || df -hT 2>/dev/null; cat /proc/partitions 2>/dev/null | head -n 100")},
         {"type": "memory_overview", "collected_at": collected_at, "data": run("head -n 80 /proc/meminfo 2>/dev/null; echo '--- maps pid1 ---'; head -n 80 /proc/1/maps 2>/dev/null")},
     ]
+    tool_names = ["python3", "curl", "ps", "pkill", "ss", "netstat", "lsof", "find", "lsblk", "iptables", "nft", "ufw", "firewall-cmd", "clamscan", "freshclam", "dcfldd", "dc3dd", "fls", "mmls", "icat", "avml", "volatility3", "vol"]
+artifacts.append({
+    "type": "tool_inventory",
+    "collected_at": collected_at,
+    "data": [f"{name}={shutil.which(name) or 'MISSING'}" for name in tool_names],
+})
 print(json.dumps({
     "metadata": {"hostname": socket.gethostname(), "collected_at": collected_at, "artifact_count": len(artifacts)},
     "artifacts": artifacts,

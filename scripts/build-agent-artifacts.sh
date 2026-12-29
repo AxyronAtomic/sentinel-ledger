@@ -19,6 +19,8 @@ FILES=(
   scripts/install-sentinel-agent.sh
   scripts/install-sentinel-agent-macos.sh
   scripts/install-sentinel-agent.ps1
+  scripts/install-agent-tools.sh
+  scripts/install-agent-tools.ps1
   scripts/sentinel-agent.service
   scripts/com.sentinel.agent.plist
   scripts/verify-agent-artifact.sh
@@ -38,6 +40,7 @@ chmod 0755 \
   "$STAGE/scripts/sentinel-agent.sh" \
   "$STAGE/scripts/install-sentinel-agent.sh" \
   "$STAGE/scripts/install-sentinel-agent-macos.sh" \
+  "$STAGE/scripts/install-agent-tools.sh" \
   "$STAGE/scripts/verify-agent-artifact.sh" \
   "$STAGE/scripts/build-agent-artifacts.sh" \
   "$STAGE/scripts/sign-agent-artifacts.sh" \

@@ -28,13 +28,18 @@ for index, block in enumerate(blocks):
 print(f"PYTHON_BLOCKS_OK {len(blocks)}")
 PY
 
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
 echo "== version y ayuda =="
 "$ROOT_DIR/scripts/sentinel-agent.sh" --version | grep -Eq '^sentinel-agent [0-9]+\.[0-9]+\.[0-9]+$'
 "$ROOT_DIR/scripts/sentinel-agent.sh" --help >/dev/null
 "$ROOT_DIR/scripts/install-sentinel-agent.sh" --help >/dev/null
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+"$ROOT_DIR/scripts/install-sentinel-agent-macos.sh" --help >/dev/null
+"$ROOT_DIR/scripts/install-agent-tools.sh" --help >/dev/null
+"$ROOT_DIR/scripts/install-agent-tools.sh" --dry-run --profile standard > "$TMP_DIR/tools-dry-run.txt" 2>&1
+grep -q 'DRY-RUN' "$TMP_DIR/tools-dry-run.txt"
+grep -q 'DRY-RUN completado' "$TMP_DIR/tools-dry-run.txt"
 
 echo "== verify-agent-artifact.sh checksum =="
 printf 'sentinel-agent-test-artifact\n' > "$TMP_DIR/artifact.bin"
@@ -88,12 +93,16 @@ tar -tzf "$TARBALL" > "$TMP_DIR/tar-contents.txt"
 grep -q 'scripts/sentinel-agent.sh' "$TMP_DIR/tar-contents.txt"
 grep -q 'scripts/sentinel-agent.ps1' "$TMP_DIR/tar-contents.txt"
 grep -q 'scripts/install-sentinel-agent-macos.sh' "$TMP_DIR/tar-contents.txt"
+grep -q 'scripts/install-agent-tools.sh' "$TMP_DIR/tar-contents.txt"
+grep -q 'scripts/install-agent-tools.ps1' "$TMP_DIR/tar-contents.txt"
 python3 - "$ZIPFILE" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as zf:
     names = set(zf.namelist())
     assert 'scripts/sentinel-agent.ps1' in names, sorted(names)
     assert 'scripts/install-sentinel-agent.ps1' in names
+    assert 'scripts/install-agent-tools.ps1' in names
+    assert 'scripts/install-agent-tools.sh' in names
     assert 'docs/AGENT_INSTALL.md' in names
 print('ZIP_CONTENTS_OK')
 PY
@@ -113,7 +122,7 @@ fi
 
 echo "== PowerShell parser (si pwsh está disponible) =="
 if command -v pwsh >/dev/null 2>&1; then
-  for file in scripts/sentinel-agent.ps1 scripts/install-sentinel-agent.ps1 scripts/sign-windows.ps1; do
+  for file in scripts/sentinel-agent.ps1 scripts/install-sentinel-agent.ps1 scripts/install-agent-tools.ps1 scripts/sign-windows.ps1; do
     pwsh -NoProfile -Command "\$errors = \$null; [System.Management.Automation.Language.Parser]::ParseFile('$file', [ref]\$null, [ref]\$errors) | Out-Null; if (\$errors -and \$errors.Count -gt 0) { \$errors | ForEach-Object { Write-Error \$_.Message }; exit 1 }"
   done
 else

@@ -134,7 +134,7 @@ jobs:
       - name: Parsear scripts PowerShell del agente
         shell: pwsh
         run: |
-          foreach ($file in @('scripts/sentinel-agent.ps1','scripts/install-sentinel-agent.ps1','scripts/sign-windows.ps1')) {
+          foreach ($file in @('scripts/sentinel-agent.ps1','scripts/install-sentinel-agent.ps1','scripts/install-agent-tools.ps1','scripts/sign-windows.ps1')) {
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors) | Out-Null
             if ($errors -and $errors.Count -gt 0) {
