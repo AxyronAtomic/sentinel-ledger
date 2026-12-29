@@ -2873,6 +2873,11 @@ fn validate_playbook_steps(steps: &[Value]) -> AppResult<()> {
                 ));
             }
         }
+        if let Some(when) = step.get("when") {
+            if !when.is_null() && !when.is_object() {
+                return Err(AppError::bad_request("when del paso debe ser un objeto"));
+            }
+        }
     }
     Ok(())
 }
@@ -3156,6 +3161,93 @@ fn playbook_conditions_match(conditions: &Value, incident: Option<&IncidentCtx>)
     true
 }
 
+fn status_condition_matches(rule: &Value, actual: &str) -> bool {
+    let normalized = match actual {
+        "would_run" => "completed",
+        "would_require_approval" => "pending_approval",
+        other => other,
+    };
+    let check = |expected: &str| {
+        expected.eq_ignore_ascii_case(actual)
+            || expected.eq_ignore_ascii_case(normalized)
+            || (expected.eq_ignore_ascii_case("completed") && actual == "would_run")
+            || (expected.eq_ignore_ascii_case("pending_approval")
+                && actual == "would_require_approval")
+    };
+    match rule {
+        Value::String(expected) => check(expected),
+        Value::Array(items) => items.iter().filter_map(Value::as_str).any(check),
+        _ => false,
+    }
+}
+
+fn step_when_matches(
+    when: Option<&Value>,
+    incident: Option<&IncidentCtx>,
+    results: &[Value],
+) -> bool {
+    let Some(when) = when else {
+        return true;
+    };
+    let Some(map) = when.as_object() else {
+        return true;
+    };
+    for (key, value) in map {
+        match key.as_str() {
+            "severity" | "verdict" | "status" | "title_contains" => {
+                let mut single = serde_json::Map::new();
+                single.insert(key.clone(), value.clone());
+                if !playbook_conditions_match(&Value::Object(single), incident) {
+                    return false;
+                }
+            }
+            "tags" => {
+                let mut single = serde_json::Map::new();
+                single.insert(key.clone(), value.clone());
+                if !playbook_conditions_match(&Value::Object(single), incident) {
+                    return false;
+                }
+            }
+            "previous_status" => {
+                let actual = results
+                    .last()
+                    .and_then(|result| result.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !status_condition_matches(value, actual) {
+                    return false;
+                }
+            }
+            "step_status" => {
+                let Some(spec) = value.as_object() else {
+                    return false;
+                };
+                let index = spec
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize);
+                let Some(expected) = spec.get("status") else {
+                    return false;
+                };
+                let found = results.iter().find(|result| {
+                    index.is_none_or(|wanted| {
+                        result.get("index").and_then(Value::as_u64) == Some(wanted as u64)
+                    })
+                });
+                let actual = found
+                    .and_then(|result| result.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !status_condition_matches(expected, actual) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 fn step_action(step: &Value) -> &str {
     step.get("action").and_then(Value::as_str).unwrap_or("")
 }
@@ -3417,6 +3509,10 @@ async fn run_playbook_instance(
     playbook: &PlaybookRow,
     incident_id: Option<&str>,
 ) -> AppResult<Value> {
+    let incident = match incident_id {
+        Some(id) => load_incident_ctx(&state.pool, company_id, id).await?,
+        None => None,
+    };
     let steps: Vec<Value> = playbook.steps.as_array().cloned().unwrap_or_default();
     let run_id = short_id("PRUN");
     let created_at: DateTime<Utc> = sqlx::query_scalar(
@@ -3433,6 +3529,13 @@ async fn run_playbook_instance(
     let mut awaiting = false;
     for (index, step) in steps.iter().enumerate() {
         let action = step_action(step);
+        if !step_when_matches(step.get("when"), incident.as_ref(), &results) {
+            results.push(json!({
+                "index": index, "action": action, "status": "skipped",
+                "reason": "when_not_met"
+            }));
+            continue;
+        }
         if step_requires_approval(step) {
             results.push(json!({
                 "index": index, "action": action, "status": "pending_approval",
@@ -3566,6 +3669,8 @@ pub(crate) async fn run_matching_playbooks(
 pub struct RunPlaybookRequest {
     #[serde(default)]
     pub incident_id: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 pub async fn run_playbook(
@@ -3600,6 +3705,70 @@ pub async fn run_playbook(
     if !playbook_conditions_match(&playbook.conditions, incident.as_ref()) {
         return Err(AppError::bad_request(
             "las condiciones del playbook no coinciden con el incidente",
+        ));
+    }
+    if payload.dry_run {
+        let steps: Vec<Value> = playbook.steps.as_array().cloned().unwrap_or_default();
+        let mut results: Vec<Value> = Vec::new();
+        for (index, step) in steps.iter().enumerate() {
+            let action = step_action(step);
+            if !step_when_matches(step.get("when"), incident.as_ref(), &results) {
+                results.push(json!({
+                    "index": index, "action": action, "status": "skipped",
+                    "reason": "when_not_met"
+                }));
+                continue;
+            }
+            let requires_approval = step_requires_approval(step);
+            results.push(json!({
+                "index": index,
+                "action": action,
+                "status": if requires_approval { "would_require_approval" } else { "would_run" },
+                "requires_approval": requires_approval,
+                "args": step.get("args").cloned().unwrap_or_else(|| json!({})),
+                "retries": step_retries(step)
+            }));
+        }
+        let would_run = results
+            .iter()
+            .filter(|item| item["status"] == "would_run")
+            .count();
+        let would_require_approval = results
+            .iter()
+            .filter(|item| item["status"] == "would_require_approval")
+            .count();
+        let skipped = results
+            .iter()
+            .filter(|item| item["status"] == "skipped")
+            .count();
+        crate::audit::record(
+            &state.pool,
+            &tenant.company_id,
+            Some(&tenant.user_id),
+            "playbook.run_dry_run",
+            "playbook",
+            &playbook.id,
+            json!({
+                "incident_id": incident.as_ref().map(|item| item.id.as_str()),
+                "would_run": would_run,
+                "would_require_approval": would_require_approval,
+                "skipped": skipped
+            }),
+        )
+        .await;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "dry_run": true,
+                "status": "dry_run",
+                "playbook_id": playbook.id,
+                "playbook_name": playbook.name,
+                "incident_id": incident.as_ref().map(|item| item.id.as_str()),
+                "would_run": would_run,
+                "would_require_approval": would_require_approval,
+                "skipped": skipped,
+                "results": results
+            })),
         ));
     }
     let run = run_playbook_instance(
@@ -3745,6 +3914,10 @@ pub async fn approve_playbook_run(
     results[position] = step_result_value(index, &action, outcome, attempts);
     let mut awaiting = false;
     if let Some(playbook_id) = playbook_id.as_deref() {
+        let incident_ctx = match incident_id.as_deref() {
+            Some(id) => load_incident_ctx(&state.pool, &tenant.company_id, id).await?,
+            None => None,
+        };
         let steps: Vec<Value> = sqlx::query_scalar::<_, Value>(
             "SELECT steps FROM playbooks WHERE id = $1 AND company_id = $2",
         )
@@ -3756,6 +3929,13 @@ pub async fn approve_playbook_run(
         .unwrap_or_default();
         for (step_index, step) in steps.iter().enumerate().skip(index + 1) {
             let step_action_name = step_action(step);
+            if !step_when_matches(step.get("when"), incident_ctx.as_ref(), &results) {
+                results.push(json!({
+                    "index": step_index, "action": step_action_name,
+                    "status": "skipped", "reason": "when_not_met"
+                }));
+                continue;
+            }
             if step_requires_approval(step) {
                 results.push(json!({
                     "index": step_index, "action": step_action_name,
@@ -3817,6 +3997,72 @@ pub async fn approve_playbook_run(
     Ok(Json(json!({
         "id": run_id, "playbook_id": playbook_id, "incident_id": incident_id,
         "status": new_status, "results": results_value
+    })))
+}
+
+pub async fn cancel_playbook_run(
+    Path(run_id): Path<String>,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> AppResult<Json<Value>> {
+    if !tenant.can_write_operations() {
+        return Err(AppError::forbidden(
+            "se requiere rol analista o administrador",
+        ));
+    }
+    let mut tx = state.pool.begin().await?;
+    let row: Option<(Option<String>, Option<String>, String, Value)> = sqlx::query_as(
+        "SELECT playbook_id, incident_id, status, results
+         FROM playbook_runs WHERE id = $1 AND company_id = $2 FOR UPDATE",
+    )
+    .bind(&run_id)
+    .bind(&tenant.company_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((playbook_id, incident_id, status, results_value)) = row else {
+        tx.rollback().await?;
+        return Err(AppError::not_found("ejecución de playbook no encontrada"));
+    };
+    if status != "awaiting_approval" {
+        tx.rollback().await?;
+        return Err(AppError::bad_request(
+            "solo se pueden cancelar ejecuciones pendientes de aprobación",
+        ));
+    }
+    let mut results = results_value.as_array().cloned().unwrap_or_default();
+    let mut cancelled_steps = 0usize;
+    for result in results.iter_mut() {
+        if result.get("status").and_then(Value::as_str) == Some("pending_approval") {
+            result["status"] = json!("cancelled");
+            result["reason"] = json!("run_cancelled");
+            cancelled_steps += 1;
+        }
+    }
+    let results_value = Value::Array(results);
+    sqlx::query(
+        "UPDATE playbook_runs
+         SET status = 'cancelled', results = $1, completed_at = NOW()
+         WHERE id = $2 AND company_id = $3",
+    )
+    .bind(&results_value)
+    .bind(&run_id)
+    .bind(&tenant.company_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    crate::audit::record(
+        &state.pool,
+        &tenant.company_id,
+        Some(&tenant.user_id),
+        "playbook.run_cancelled",
+        "playbook_run",
+        &run_id,
+        json!({"cancelled_steps": cancelled_steps}),
+    )
+    .await;
+    Ok(Json(json!({
+        "id": run_id, "playbook_id": playbook_id, "incident_id": incident_id,
+        "status": "cancelled", "results": results_value
     })))
 }
 

@@ -95,12 +95,14 @@
 - `POST /api/ueba/analyze` crea incidentes `[UEBA]` con veredicto `sospechoso` (con deduplicación de 6 h para incidentes abiertos). El job `ueba.analyze` lo ejecuta periódicamente.
 
 ## 11. Playbooks SOAR con aprobaciones
-- CRUD: `GET/POST /api/playbooks`, `PATCH/DELETE /api/playbooks/:id`; ejecución manual `POST /api/playbooks/:id/run` con `incident_id` opcional.
+- CRUD: `GET/POST /api/playbooks`, `PATCH/DELETE /api/playbooks/:id`; ejecución manual `POST /api/playbooks/:id/run` con `incident_id` opcional y `dry_run=true` para simular sin ejecutar acciones ni persistir la ejecución. El dry-run devuelve `would_run`, `would_require_approval` y `skipped` por paso.
 - Condiciones JSON: `severity`, `verdict`, `status`, `title_contains`, `tags` (valores exactos/listas, sin distinción de mayúsculas).
+- Ramificación por paso: cada paso admite `when` con las mismas condiciones de incidente más `previous_status` y `step_status` (`{"index": 0, "status": "completed"}`); si no se cumple, el paso queda `skipped` con `reason=when_not_met`.
 - Disparadores: al crear incidentes SOC se evalúan playbooks habilitados con `trigger_event` igual al veredicto, `any` o `incident.created`.
 - Pasos ordenados: `webhook`, `notify`, `tag_incident`, `block_ip`, `isolate_asset`, `restore_network`, `command`, `kill_process`. Cada paso admite `retries` (0–5) para reintentar fallos; el resultado registra `attempts`.
 - Acciones destructivas (`block_ip`, `isolate_asset`, `restore_network`, `command`, `kill_process`) requieren aprobación humana: la ejecución queda `awaiting_approval` y se aprueba/rechaza con `POST /api/playbooks/runs/:id/approve` o `/reject` (permiso de aprobación). La aprobación es atómica para evitar doble ejecución.
 - Rollback: `POST /api/playbooks/runs/:id/rollback` (permiso `proposals.approve`) revierte acciones completadas de ejecuciones `completed`, `failed` o `rejected`: `isolate_asset`↔`restore_network`, `block_ip`→desbloqueo de entidad, `command` `isolate_network`↔`restore_network` y `tag_incident`→retirada de etiquetas; el resto se marca `skipped`/no reversible. El estado pasa a `rolled_back` y se guarda `rollback_results`/`rolled_back_at`.
+- Cancelación: `POST /api/playbooks/runs/:id/cancel` cancela atómicamente una ejecución `awaiting_approval` (pasos pendientes pasan a `cancelled`, estado `cancelled`) sin ejecutar la acción pendiente.
 - Historial: `GET /api/playbooks/runs` (filtros `incident_id`, `playbook_id`).
 - La UI del portal incluye editor visual de pasos (acción, argumentos y reintentos, con JSON avanzado como alternativa) y botón de rollback en ejecuciones.
 
@@ -110,7 +112,7 @@
 - La importación Sigma soporta condiciones booleanas, correlación básica y modificadores `base64`, `base64offset`, `wide` y `cidr`, pero no implementa todos los modificadores de Sigma (`exists`, `expand`, `windash`, `utf16le` como alias, etc.), alias de campos, `generate` de reglas de correlación ni conversión perfecta de todos los backends; revisa las reglas importadas antes de confiar en ellas.
 - La verificación forense detecta cambios en artefactos y en la cadena de custodia; el sellado WORM real requiere S3 con Object Lock y credenciales válidas. La firma HMAC usa `FORENSIC_SEAL_KEY`/`JWT_SECRET` (clave local, no KMS cloud) y la recolección del agente es de artefactos volátiles, no volcado completo de memoria/disco.
 - UEBA es un modelo estadístico heurístico con línea base y supresiones por tenant, no un modelo de ML entrenado; puede requerir ajuste según el volumen del tenant.
-- El rollback de playbooks revierte acciones soportadas y reencola comandos al agente; no es una transacción distribuida ni garantiza deshacer acciones no reversibles como `kill_process` o `update_antivirus`.
+- El rollback de playbooks revierte acciones soportadas y reencola comandos al agente; no es una transacción distribuida ni garantiza deshacer acciones no reversibles como `kill_process` o `update_antivirus`. La cancelación solo aplica a ejecuciones detenidas en `awaiting_approval`; una ejecución síncrona `running` no se interrumpe a mitad de un paso.
 - Los feeds aplican validación SSRF (HTTPS, bloqueo de hosts/resoluciones privadas en producción, sin redirecciones) pero dependen de la resolución DNS del entorno.
 - Las sondas de monitorización bloquean hosts privados en producción para evitar SSRF.
 - El escaneo activo solo admite rangos privados/loopback/link-local/CGNAT de hasta 256 hosts; no debe exponerse a usuarios no confiables y no descubre servicios UDP ni hace fingerprinting de versiones.

@@ -629,6 +629,12 @@ pub async fn openapi_json() -> Json<Value> {
         true,
     );
     add(
+        "/api/playbooks/runs/:id/cancel",
+        "post",
+        "Cancelar ejecución pendiente de playbook",
+        true,
+    );
+    add(
         "/api/incidents/:id/forensics",
         "get",
         "Listar evidencia forense",

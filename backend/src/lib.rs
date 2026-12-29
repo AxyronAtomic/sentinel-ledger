@@ -384,6 +384,10 @@ pub fn app(state: AppState) -> Router {
             post(secops_advanced::reject_playbook_run),
         )
         .route(
+            "/api/playbooks/runs/:id/cancel",
+            post(secops_advanced::cancel_playbook_run),
+        )
+        .route(
             "/api/playbooks/runs/:id/rollback",
             post(secops_advanced::rollback_playbook_run),
         )
