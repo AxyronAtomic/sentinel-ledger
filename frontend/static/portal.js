@@ -157,8 +157,9 @@ function setupSecurity() {
 }
 
 function formatPlanPrice(value) {
+  if (value === null || value === undefined) return 'Sin precio público';
   const number = Number(value);
-  if (!Number.isFinite(number)) return String(value);
+  if (!Number.isFinite(number)) return 'Sin precio público';
   return number.toLocaleString('es-ES', { maximumFractionDigits: 2 });
 }
 
@@ -172,13 +173,18 @@ async function loadBillingPlans() {
     const plans = await res.json();
     target.innerHTML = '';
     plans.forEach(function (plan) {
-      const key = String(plan.sku || '').split('-').pop().toLowerCase();
+      if (!plan || typeof plan !== 'object') return;
+      const key = String(plan.sku || plan.name || '').trim().toLowerCase();
+      if (!key) return;
       [['monthly', plan.monthly_price_usd, 'mensual'], ['annual', plan.annual_price_usd, 'anual']].forEach(function (item) {
         const button = document.createElement('button');
         button.type = 'button';
         button.setAttribute('data-checkout-plan', key);
         button.setAttribute('data-checkout-cycle', item[0]);
-        button.textContent = (plan.name || plan.sku) + ' ' + item[2] + ' — USD ' + formatPlanPrice(item[1]);
+        const priceText = (item[1] === null || item[1] === undefined)
+          ? 'Sin precio público'
+          : 'USD ' + formatPlanPrice(item[1]);
+        button.textContent = (plan.name || plan.sku) + ' ' + item[2] + ' — ' + priceText;
         target.appendChild(button);
       });
     });

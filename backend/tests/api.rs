@@ -9852,3 +9852,49 @@ async fn readiness_and_liveness_endpoints_reflect_state() {
     assert_eq!(not_ready["status"], "not_ready");
     assert_eq!(not_ready["ready"], false);
 }
+
+#[tokio::test]
+async fn public_catalog_conditions_match_prices_and_plan_scope() {
+    let state = test_state().await;
+    let app = app(state);
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/api/public/catalog", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let catalog = json_body(res).await;
+    let products = catalog.as_array().unwrap();
+    assert_eq!(products.len(), 3);
+    for product in products {
+        let monthly = product["monthly_price_usd"].as_f64().unwrap();
+        let annual = product["annual_price_usd"].as_f64().unwrap();
+        let conditions: Vec<&str> = product["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        if conditions
+            .iter()
+            .any(|condition| condition.contains("10 meses"))
+        {
+            assert!(
+                (annual - monthly * 10.0).abs() < 0.001,
+                "{} anuncia 10 meses pero {} != {} * 10",
+                product["sku"],
+                annual,
+                monthly
+            );
+        }
+        if product["sku"] == "SENTINEL-LEDGER-EQUIPO" {
+            assert!(!product["description"]
+                .as_str()
+                .unwrap()
+                .contains("multiempresa"));
+            assert!(conditions
+                .iter()
+                .any(|condition| condition.contains("1 empresa")));
+        }
+    }
+}

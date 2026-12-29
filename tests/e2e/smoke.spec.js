@@ -104,3 +104,59 @@ test('portal admin: usuarios activos, CSV, API keys, SCIM y accesibilidad', asyn
   });
   expect(issues).toEqual([]);
 });
+
+
+test('commercial tolera planes con precios nulos, condiciones inválidas y SKUs únicos', async ({ page }) => {
+  await page.route('**/api/public/catalog', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify([
+      {
+        sku: 'PLAN-SIN-PRECIO', name: 'Plan sin precio', description: 'Plan de prueba',
+        monthly_price_usd: null, annual_price_usd: null, contracted_seats: 5,
+        trial_days: 30, conditions: 'no-es-un-array'
+      },
+      { sku: 'CRM-BASICO-ANUAL', name: 'Básico anual', monthly_price_usd: 10, annual_price_usd: 100, conditions: ['ok'] },
+      { sku: 'CRM-PRO-ANUAL', name: 'Pro anual', monthly_price_usd: 20, annual_price_usd: 200, conditions: ['ok'] }
+    ])
+  }));
+  await page.goto('/comercial');
+  await expect(page.locator('#plans-list article')).toHaveCount(3);
+  const first = page.locator('#plans-list article').first();
+  await expect(first).toContainText('Sin precio público');
+  await expect(first).not.toContainText('USD 0');
+  const keys = await page.locator('#plans-list article').evaluateAll((items) => items.map((item) => item.dataset.plan));
+  expect(new Set(keys).size).toBe(3);
+  expect(keys).toContain('crm-basico-anual');
+  expect(keys).toContain('crm-pro-anual');
+});
+
+test('commercial oculta errores técnicos de red o parseo', async ({ page }) => {
+  await page.route('**/api/public/catalog', (route) => route.fulfill({
+    status: 200, contentType: 'text/plain', body: 'respuesta no JSON'
+  }));
+  await page.goto('/comercial');
+  await expect(page.locator('#plans-list .error')).toContainText('No se pudo cargar el catálogo de planes.');
+  await expect(page.locator('#plans-list')).not.toContainText('Unexpected');
+  await expect(page.locator('#plans-list')).not.toContainText('JSON');
+});
+
+test('portal envía SKUs completos y distintos al checkout', async ({ page }) => {
+  await page.route('**/api/catalog', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify([
+      { sku: 'STARTER-PRO', name: 'Starter Pro', monthly_price_usd: 10, annual_price_usd: 100 },
+      { sku: 'TEAM-PRO', name: 'Team Pro', monthly_price_usd: 20, annual_price_usd: 200 }
+    ])
+  }));
+  await page.goto('/login');
+  await page.fill('#login-email', 'admin@acme.test');
+  await page.fill('#login-password', 'DemoPass123!');
+  await page.click('#login-submit');
+  await page.waitForURL('**/');
+  await page.goto('/portal');
+  await expect(page.locator('#billing-plans button')).toHaveCount(4);
+  const keys = await page.locator('#billing-plans button').evaluateAll((items) => items.map((item) => item.getAttribute('data-checkout-plan')));
+  expect(Array.from(new Set(keys)).sort()).toEqual(['starter-pro', 'team-pro']);
+});

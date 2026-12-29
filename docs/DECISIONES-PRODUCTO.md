@@ -29,8 +29,10 @@ documentación operativa.
 Reglas vigentes:
 
 - 30 días de prueba en todos los planes.
-- Anual equivalente a 10 meses.
+- Equipo y Corporativo: anual equivalente a 10 meses; Empresa mantiene tarifa anual publicada de USD 2.988.
 - Sin cargos por incidente ni por evidencia en uso razonable.
+- Soporte por correo: 48 h hábil en Equipo y prioritario 24 h hábil en Empresa/Corporativo.
+- Sin recargos ocultos por varias unidades; precio congelado 12 meses para los primeros 10 clientes.
 - Sin cobro automático por exceso de usuarios: aviso y 30 días de gracia para
   elegir el plan; no se corta el acceso de forma retroactiva.
 - Los cobros reales solo se activan con Stripe configurado

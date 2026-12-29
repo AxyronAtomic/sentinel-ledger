@@ -239,11 +239,6 @@
       html { scroll-behavior: auto; }
     }
 
-.capability-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem; }
-.capability-list article { padding-top: 1.1rem; border-top: 2px solid var(--ink); }
-.capability-list h3, .flow-list h3 { margin-bottom: 0.55rem; font-size: 1.2rem; }
-.capability-list p, .flow-list p { margin-bottom: 0; color: var(--muted); }
-.flow-list ul { margin: 0.9rem 0 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.92rem; }
-.flow-list .plan-meta { margin-top: 0.9rem; font-size: 0.82rem; color: #314b37; }
-.plans-message { min-height: 1.5rem; color: var(--muted); }
-@media (max-width: 760px) { .capability-list { grid-template-columns: 1fr; } }
+    .flow-list ul { margin: 0.9rem 0 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.92rem; }
+    .flow-list .plan-meta { margin-top: 0.9rem; font-size: 0.82rem; color: #314b37; }
+    .plans-message { min-height: 1.5rem; color: var(--muted); }

@@ -21,7 +21,7 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
             sku: "SENTINEL-LEDGER-EQUIPO".to_string(),
             name: "Sentinel Ledger Equipo".to_string(),
             description:
-                "Plataforma SecOps multiempresa para equipos pequeños: activos, detección, evidencia, respuesta y trazabilidad."
+                "Plataforma SecOps para equipos pequeños: activos, detección, evidencia, respuesta y trazabilidad."
                     .to_string(),
             independent: true,
             cyber_core_required: false,
@@ -34,6 +34,7 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
                 "Hasta 10 usuarios y 1 empresa.".to_string(),
                 "Incidentes, evidencias, decisiones y auditoría sin cargos por volumen.".to_string(),
                 "Incluye agentes, colectores, exportación CSV/Excel y API REST.".to_string(),
+                "Incluye soporte por correo (48 h hábil).".to_string(),
                 "Prueba de 30 días; sin cargo automático por exceso: aviso y 30 días de gracia."
                     .to_string(),
             ],
@@ -55,7 +56,8 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
                 "Incluye todas las funciones del plan Equipo.".to_string(),
                 "Integraciones SIEM/EDR, exportaciones programadas y retención de 24 meses."
                     .to_string(),
-                "Prueba de 30 días y anual equivalente a 10 meses.".to_string(),
+                "Soporte prioritario por correo (24 h hábil).".to_string(),
+                "Prueba de 30 días; tarifa anual publicada de USD 2.988.".to_string(),
             ],
         },
         CatalogProduct {
@@ -71,9 +73,11 @@ pub fn default_catalog() -> Vec<CatalogProduct> {
             contracted_seats: 200,
             publication_status: "vigente".to_string(),
             conditions: vec![
-                "Hasta 200 usuarios y varias unidades.".to_string(),
+                "Hasta 200 usuarios; varias unidades sin recargo oculto.".to_string(),
                 "Incluye todo el plan Empresa.".to_string(),
-                "Acompañamiento de incorporación y revisión conjunta de seguridad.".to_string(),
+                "Soporte prioritario, acompañamiento de incorporación y revisión conjunta de seguridad."
+                    .to_string(),
+                "Precio congelado 12 meses para los primeros 10 clientes.".to_string(),
                 "Prueba de 30 días y anual equivalente a 10 meses.".to_string(),
             ],
         },
