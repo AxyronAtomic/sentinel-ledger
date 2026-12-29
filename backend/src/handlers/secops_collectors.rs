@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -1098,9 +1098,25 @@ pub struct FlowRecord {
     pub tcp_flags: Option<u8>,
 }
 
+const NETFLOW_TEMPLATE_TTL: Duration = Duration::from_secs(1800);
+
+#[derive(Debug, Clone)]
+struct NetflowTemplateEntry {
+    fields: Vec<(u16, u16)>,
+    refreshed_at: Instant,
+}
+
 #[derive(Default)]
 pub struct NetflowTemplates {
-    entries: HashMap<(IpAddr, u32, u16), Vec<(u16, u16)>>,
+    entries: HashMap<(IpAddr, u32, u16), NetflowTemplateEntry>,
+}
+
+impl NetflowTemplates {
+    fn prune_expired(&mut self) {
+        let now = Instant::now();
+        self.entries
+            .retain(|_, entry| now.duration_since(entry.refreshed_at) < NETFLOW_TEMPLATE_TTL);
+    }
 }
 
 fn read_u32(bytes: &[u8]) -> u32 {
@@ -1135,58 +1151,89 @@ fn parse_netflow_v5(bytes: &[u8]) -> AppResult<Vec<FlowRecord>> {
     Ok(flows)
 }
 
-fn parse_netflow_v9(
+fn parse_netflow_sets(
     exporter: IpAddr,
-    bytes: &[u8],
+    source_id: u32,
+    version: u16,
+    payload: &[u8],
     templates: &mut NetflowTemplates,
 ) -> AppResult<Vec<FlowRecord>> {
-    if bytes.len() < 20 {
-        return Err(AppError::bad_request("paquete NetFlow v9 truncado"));
-    }
-    let source_id = read_u32(&bytes[16..20]);
-    let mut offset = 20usize;
+    templates.prune_expired();
+    let mut offset = 0usize;
     let mut flows = Vec::new();
     let mut seen_sets = 0usize;
-    while offset + 4 <= bytes.len() && seen_sets < 4096 {
-        let set_id = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
-        let set_len = usize::from(u16::from_be_bytes([bytes[offset + 2], bytes[offset + 3]]));
-        if set_len < 4 || offset + set_len > bytes.len() {
+    while offset + 4 <= payload.len() && seen_sets < 4096 {
+        let set_id = u16::from_be_bytes([payload[offset], payload[offset + 1]]);
+        let set_len = usize::from(u16::from_be_bytes([
+            payload[offset + 2],
+            payload[offset + 3],
+        ]));
+        if set_len < 4 || offset + set_len > payload.len() {
             break;
         }
-        let set = &bytes[offset + 4..offset + set_len];
+        let set = &payload[offset + 4..offset + set_len];
         offset += set_len;
         seen_sets += 1;
-        if set_id == 0 {
+        if set_id == 0 || set_id == 2 || set_id == 3 {
+            // v9 template (0) o IPFIX template (2) / options template (3).
+            if set_id == 3 {
+                // Options templates no aportan flujos; se omiten de forma segura.
+                continue;
+            }
             let mut pos = 0usize;
             while pos + 4 <= set.len() {
                 let template_id = u16::from_be_bytes([set[pos], set[pos + 1]]);
                 let field_count = usize::from(u16::from_be_bytes([set[pos + 2], set[pos + 3]]));
                 pos += 4;
-                if template_id == 0 {
+                if template_id == 0 || template_id < 256 {
                     break;
                 }
-                if field_count > 128 || pos + field_count * 4 > set.len() {
+                if field_count > 128 {
                     break;
                 }
                 let mut fields = Vec::with_capacity(field_count);
+                let mut valid = true;
                 for _ in 0..field_count {
-                    let field_type = u16::from_be_bytes([set[pos], set[pos + 1]]);
+                    if pos + 4 > set.len() {
+                        valid = false;
+                        break;
+                    }
+                    let raw_type = u16::from_be_bytes([set[pos], set[pos + 1]]);
                     let field_len = u16::from_be_bytes([set[pos + 2], set[pos + 3]]);
                     pos += 4;
+                    let field_type = raw_type & 0x7fff;
+                    if raw_type & 0x8000 != 0 {
+                        if pos + 4 > set.len() {
+                            valid = false;
+                            break;
+                        }
+                        pos += 4;
+                    }
                     fields.push((field_type, field_len));
                 }
-                if templates.entries.len() >= 4096 {
-                    templates.entries.clear();
+                if !valid {
+                    break;
                 }
-                templates
-                    .entries
-                    .insert((exporter, source_id, template_id), fields);
+                if templates.entries.len() >= 4096 {
+                    templates.prune_expired();
+                    if templates.entries.len() >= 4096 {
+                        templates.entries.clear();
+                    }
+                }
+                templates.entries.insert(
+                    (exporter, source_id, template_id),
+                    NetflowTemplateEntry {
+                        fields,
+                        refreshed_at: Instant::now(),
+                    },
+                );
             }
         } else if set_id >= 256 {
             let Some(fields) = templates
                 .entries
                 .get(&(exporter, source_id, set_id))
-                .cloned()
+                .filter(|entry| entry.refreshed_at.elapsed() < NETFLOW_TEMPLATE_TTL)
+                .map(|entry| entry.fields.clone())
             else {
                 continue;
             };
@@ -1254,7 +1301,7 @@ fn parse_netflow_v9(
                 pos = cursor;
                 if !src_ip.is_empty() && !dst_ip.is_empty() {
                     flows.push(FlowRecord {
-                        version: 9,
+                        version,
                         src_ip,
                         dst_ip,
                         src_port,
@@ -1274,6 +1321,36 @@ fn parse_netflow_v9(
     Ok(flows)
 }
 
+fn parse_netflow_v9(
+    exporter: IpAddr,
+    bytes: &[u8],
+    templates: &mut NetflowTemplates,
+) -> AppResult<Vec<FlowRecord>> {
+    if bytes.len() < 20 {
+        return Err(AppError::bad_request("paquete NetFlow v9 truncado"));
+    }
+    let source_id = read_u32(&bytes[16..20]);
+    parse_netflow_sets(exporter, source_id, 9, &bytes[20..], templates)
+}
+
+fn parse_ipfix(
+    exporter: IpAddr,
+    bytes: &[u8],
+    templates: &mut NetflowTemplates,
+) -> AppResult<Vec<FlowRecord>> {
+    if bytes.len() < 16 {
+        return Err(AppError::bad_request("paquete IPFIX truncado"));
+    }
+    let message_len = usize::from(u16::from_be_bytes([bytes[2], bytes[3]]));
+    let end = if message_len >= 16 && message_len <= bytes.len() {
+        message_len
+    } else {
+        bytes.len()
+    };
+    let observation_domain = read_u32(&bytes[12..16]);
+    parse_netflow_sets(exporter, observation_domain, 10, &bytes[16..end], templates)
+}
+
 fn parse_netflow_packet(
     exporter: IpAddr,
     bytes: &[u8],
@@ -1285,6 +1362,7 @@ fn parse_netflow_packet(
     match u16::from_be_bytes([bytes[0], bytes[1]]) {
         5 => parse_netflow_v5(bytes),
         9 => parse_netflow_v9(exporter, bytes, templates),
+        10 => parse_ipfix(exporter, bytes, templates),
         _ => Ok(Vec::new()),
     }
 }
@@ -1705,6 +1783,77 @@ mod tests {
         let flows = parse_netflow_packet(exporter, &data_only, &mut templates).unwrap();
         assert_eq!(flows.len(), 1);
         assert_eq!(flows[0].bytes, 4096);
+    }
+
+    #[test]
+    fn ipfix_template_and_data_records_are_parsed() {
+        let exporter: IpAddr = "127.0.0.1".parse().unwrap();
+        let fields: [(u16, u16); 8] = [
+            (8, 4),
+            (12, 4),
+            (7, 2),
+            (11, 2),
+            (4, 1),
+            (6, 1),
+            (2, 4),
+            (1, 4),
+        ];
+        let template_len = 4 + 4 + fields.len() * 4;
+        let mut template_set = Vec::new();
+        template_set.extend(2u16.to_be_bytes());
+        template_set.extend((template_len as u16).to_be_bytes());
+        template_set.extend(256u16.to_be_bytes());
+        template_set.extend((fields.len() as u16).to_be_bytes());
+        for (field_type, field_len) in fields {
+            template_set.extend(field_type.to_be_bytes());
+            template_set.extend(field_len.to_be_bytes());
+        }
+        let record_len = 22usize;
+        let mut data_set = Vec::new();
+        data_set.extend(256u16.to_be_bytes());
+        data_set.extend(((4 + record_len) as u16).to_be_bytes());
+        data_set.extend([192, 168, 1, 10]);
+        data_set.extend([192, 168, 1, 20]);
+        data_set.extend(40000u16.to_be_bytes());
+        data_set.extend(53u16.to_be_bytes());
+        data_set.push(17);
+        data_set.push(0);
+        data_set.extend(3u32.to_be_bytes());
+        data_set.extend(777u32.to_be_bytes());
+        let total_len = 16 + template_set.len() + data_set.len();
+        let mut packet = Vec::new();
+        packet.extend(10u16.to_be_bytes());
+        packet.extend((total_len as u16).to_be_bytes());
+        packet.extend(0u32.to_be_bytes());
+        packet.extend(1u32.to_be_bytes());
+        packet.extend(42u32.to_be_bytes());
+        packet.extend(template_set);
+        packet.extend(data_set.clone());
+        let mut templates = NetflowTemplates::default();
+        let flows = parse_netflow_packet(exporter, &packet, &mut templates).unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].version, 10);
+        assert_eq!(flows[0].src_ip, "192.168.1.10");
+        assert_eq!(flows[0].dst_ip, "192.168.1.20");
+        assert_eq!(flows[0].src_port, 40000);
+        assert_eq!(flows[0].dst_port, 53);
+        assert_eq!(flows[0].protocol, 17);
+        assert_eq!(flows[0].packets, 3);
+        assert_eq!(flows[0].bytes, 777);
+
+        // Plantilla expirada: el registro sin plantilla nueva se ignora.
+        for entry in templates.entries.values_mut() {
+            entry.refreshed_at = Instant::now() - NETFLOW_TEMPLATE_TTL - Duration::from_secs(1);
+        }
+        let mut expired_packet = Vec::new();
+        expired_packet.extend(10u16.to_be_bytes());
+        expired_packet.extend(((16 + data_set.len()) as u16).to_be_bytes());
+        expired_packet.extend(0u32.to_be_bytes());
+        expired_packet.extend(2u32.to_be_bytes());
+        expired_packet.extend(42u32.to_be_bytes());
+        expired_packet.extend(data_set);
+        let flows = parse_netflow_packet(exporter, &expired_packet, &mut templates).unwrap();
+        assert!(flows.is_empty());
     }
 
     #[test]
