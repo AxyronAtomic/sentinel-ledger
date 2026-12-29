@@ -8580,3 +8580,221 @@ async fn soar_dry_run_conditions_branching_and_cancel_work() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn private_ipv6_containment_is_opt_in_and_records_skips() {
+    let state = test_state().await;
+    let pool = state.pool.clone();
+    // Asset that should be isolated via queued agent command when policy opts in.
+    sqlx::query(
+        "INSERT INTO assets (id, company_id, name, hostname, ip, os, criticality, agent_token_hash)
+         VALUES ('AST-PRIV-1', 'ACME-001', 'Priv Host', 'priv-host', '10.9.8.7', 'linux', 'alta', 'hash-priv-1')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(state);
+
+    // Default policy: loopback/private must be skipped explicitly, never blocked.
+    for _ in 0..5 {
+        let res = send_with_headers(
+            &app,
+            "POST",
+            "/api/auth/login",
+            vec![("x-forwarded-for", "127.0.0.1".to_string())],
+            Some(json!({"email": "admin@acme.test", "password": "Incorrecta123!"})),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    for _ in 0..5 {
+        let res = send_with_headers(
+            &app,
+            "POST",
+            "/api/auth/login",
+            vec![("x-forwarded-for", "10.9.8.7".to_string())],
+            Some(json!({"email": "admin@acme.test", "password": "Incorrecta123!"})),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let res = app
+        .clone()
+        .oneshot(acme_admin("POST", "/api/security/detect", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let report = json_body(res).await;
+    assert_eq!(report["blocked_ips"], 0);
+
+    let blocked_private: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM blocked_entities WHERE kind = 'ip' AND value IN ('127.0.0.1', '10.9.8.7') AND active = TRUE",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(blocked_private, 0);
+    let skipped: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM containment_actions WHERE action_type = 'block_ip' AND status = 'skipped'
+           AND target IN ('127.0.0.1', '10.9.8.7')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        skipped >= 2,
+        "expected explicit skipped containment records, got {skipped}"
+    );
+    let isolated: (bool, String) =
+        sqlx::query_as("SELECT isolated, status FROM assets WHERE id = 'AST-PRIV-1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        isolated.0 && isolated.1 == "isolated",
+        "auto_isolate_assets should isolate matching asset and queue an agent command"
+    );
+
+    // Opt in to private/IPv6 containment through the policy API.
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "PUT",
+            "/api/security/policy",
+            Some(json!({
+                "mode": "enforce",
+                "auto_block_ips": true,
+                "auto_disable_users": false,
+                "auto_revoke_keys": true,
+                "auto_isolate_assets": true,
+                "auto_block_private_ips": true
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let policy = json_body(res).await;
+    assert_eq!(policy["auto_block_private_ips"], true);
+    let res = app
+        .clone()
+        .oneshot(acme_admin("GET", "/api/security/policy", None))
+        .await
+        .unwrap();
+    let policy = json_body(res).await;
+    assert_eq!(policy["auto_block_private_ips"], true);
+
+    for _ in 0..5 {
+        let res = send_with_headers(
+            &app,
+            "POST",
+            "/api/auth/login",
+            vec![("x-forwarded-for", "10.9.8.7".to_string())],
+            Some(json!({"email": "admin@acme.test", "password": "Incorrecta123!"})),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    for _ in 0..5 {
+        let res = send_with_headers(
+            &app,
+            "POST",
+            "/api/auth/login",
+            vec![("x-forwarded-for", "fd00::1234".to_string())],
+            Some(json!({"email": "admin@acme.test", "password": "Incorrecta123!"})),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let res = app
+        .clone()
+        .oneshot(acme_admin("POST", "/api/security/detect", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let report = json_body(res).await;
+    assert!(
+        report["blocked_ips"].as_u64().unwrap() >= 2,
+        "report={report}"
+    );
+
+    for ip in ["10.9.8.7", "fd00::1234"] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM blocked_entities WHERE kind = 'ip' AND value = $1 AND active = TRUE)",
+        )
+        .bind(ip)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(exists, "expected {ip} to be blocked");
+    }
+    // Loopback is still protected even when private blocking is enabled.
+    let loopback_blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM blocked_entities WHERE kind = 'ip' AND value = '127.0.0.1' AND active = TRUE)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!loopback_blocked);
+
+    // Opt-in private block is enforced by the middleware for that address.
+    let res = send_with_headers(
+        &app,
+        "GET",
+        "/api/incidents",
+        vec![
+            ("x-forwarded-for", "10.9.8.7".to_string()),
+            ("x-sentinel-company", "ACME-001".to_string()),
+            ("x-sentinel-user", "USR-ACME-ANALYST".to_string()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Asset with matching IP was isolated and a connected-agent command queued.
+    let asset: (bool, String) =
+        sqlx::query_as("SELECT isolated, status FROM assets WHERE id = 'AST-PRIV-1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(asset.0);
+    assert_eq!(asset.1, "isolated");
+    let pending_cmd: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_commands WHERE asset_id = 'AST-PRIV-1' AND command_type = 'isolate_network' AND status = 'pending'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(pending_cmd >= 1);
+    let isolate_recorded: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM containment_actions WHERE action_type = 'isolate_asset' AND status = 'executed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(isolate_recorded >= 1);
+}
+
+#[test]
+fn firewall_classifies_ipv4_ipv6_private_and_loopback() {
+    use backend::security::firewall::{is_loopback, is_loopback_or_private, is_private};
+    assert!(is_loopback("127.0.0.1"));
+    assert!(is_loopback("::1"));
+    assert!(is_loopback("[::1]"));
+    assert!(is_loopback("::ffff:127.0.0.1"));
+    assert!(is_loopback("unknown"));
+    assert!(!is_loopback("10.0.0.1"));
+    assert!(is_private("10.0.0.1"));
+    assert!(is_private("172.16.5.4"));
+    assert!(is_private("192.168.1.5"));
+    assert!(is_private("169.254.10.20"));
+    assert!(is_private("100.64.0.9"));
+    assert!(is_private("fc00::1"));
+    assert!(is_private("fd12:3456::1"));
+    assert!(is_private("fe80::1%eth0"));
+    assert!(is_private("::ffff:192.168.1.9"));
+    assert!(!is_private("198.51.100.9"));
+    assert!(!is_private("2001:db8::1"));
+    assert!(is_loopback_or_private("fd00::1234"));
+    assert!(!is_loopback_or_private("198.51.100.9"));
+}

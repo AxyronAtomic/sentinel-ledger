@@ -1105,6 +1105,8 @@ async function loadSecurityAdmin() {
       const policy = await policyRes.json();
       document.getElementById('security-mode').value = policy.mode || 'enforce';
       document.getElementById('security-auto-block').checked = policy.auto_block_ips !== false;
+      const privateBlock = document.getElementById('security-auto-block-private');
+      if (privateBlock) privateBlock.checked = !!policy.auto_block_private_ips;
       document.getElementById('security-auto-disable').checked = !!policy.auto_disable_users;
     }
     if (!policyRes.ok) throw new Error(await auth.readError(policyRes, 'No se pudo cargar la política de seguridad.'));
@@ -1209,6 +1211,8 @@ function setupSecurityAdminForms() {
           body: JSON.stringify({
             mode: document.getElementById('security-mode').value,
             auto_block_ips: document.getElementById('security-auto-block').checked,
+            auto_block_private_ips: !!(document.getElementById('security-auto-block-private') || {}).checked,
+            auto_isolate_assets: true,
             auto_disable_users: document.getElementById('security-auto-disable').checked,
             auto_revoke_keys: true
           })

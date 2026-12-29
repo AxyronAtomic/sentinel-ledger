@@ -665,6 +665,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
       </select>
     </label>
     <label><input type="checkbox" id="security-auto-block" checked /> Bloquear IPs automáticamente</label>
+    <label><input type="checkbox" id="security-auto-block-private" /> Bloquear IPs privadas/ULA/link-local (opt-in)</label>
     <label><input type="checkbox" id="security-auto-disable" /> Desactivar usuarios automáticamente</label>
     <div class="actions">
       <button type="submit" id="security-policy-submit">Guardar política</button>

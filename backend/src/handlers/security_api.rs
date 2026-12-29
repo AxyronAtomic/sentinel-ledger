@@ -130,6 +130,8 @@ pub struct PolicyPayload {
     pub auto_revoke_keys: bool,
     #[serde(default = "default_true")]
     pub auto_isolate_assets: bool,
+    #[serde(default)]
+    pub auto_block_private_ips: bool,
 }
 
 fn default_true() -> bool {
@@ -143,21 +145,23 @@ pub async fn get_policy(
     if !tenant.can_manage_company() {
         return Err(AppError::forbidden("se requiere rol administrador"));
     }
-    let row: Option<(String, bool, bool, bool, bool)> = sqlx::query_as(
-        "SELECT mode, auto_block_ips, auto_disable_users, auto_revoke_keys, auto_isolate_assets
+    let row: Option<(String, bool, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT mode, auto_block_ips, auto_disable_users, auto_revoke_keys, auto_isolate_assets,
+                auto_block_private_ips
          FROM security_policies WHERE company_id = $1",
     )
     .bind(&tenant.company_id)
     .fetch_optional(&state.pool)
     .await?;
-    let (mode, block, disable, revoke, isolate) =
-        row.unwrap_or(("enforce".to_string(), true, false, true, true));
+    let (mode, block, disable, revoke, isolate, block_private) =
+        row.unwrap_or(("enforce".to_string(), true, false, true, true, false));
     Ok(Json(json!({
         "mode": mode,
         "auto_block_ips": block,
         "auto_disable_users": disable,
         "auto_revoke_keys": revoke,
-        "auto_isolate_assets": isolate
+        "auto_isolate_assets": isolate,
+        "auto_block_private_ips": block_private
     })))
 }
 
@@ -177,14 +181,16 @@ pub async fn update_policy(
     }
     sqlx::query(
         "INSERT INTO security_policies
-            (company_id, mode, auto_block_ips, auto_disable_users, auto_revoke_keys, auto_isolate_assets)
-         VALUES ($1, $2, $3, $4, $5, $6)
+            (company_id, mode, auto_block_ips, auto_disable_users, auto_revoke_keys,
+             auto_isolate_assets, auto_block_private_ips)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (company_id) DO UPDATE
          SET mode = EXCLUDED.mode,
              auto_block_ips = EXCLUDED.auto_block_ips,
              auto_disable_users = EXCLUDED.auto_disable_users,
              auto_revoke_keys = EXCLUDED.auto_revoke_keys,
              auto_isolate_assets = EXCLUDED.auto_isolate_assets,
+             auto_block_private_ips = EXCLUDED.auto_block_private_ips,
              updated_at = NOW()",
     )
     .bind(&tenant.company_id)
@@ -193,6 +199,7 @@ pub async fn update_policy(
     .bind(payload.auto_disable_users)
     .bind(payload.auto_revoke_keys)
     .bind(payload.auto_isolate_assets)
+    .bind(payload.auto_block_private_ips)
     .execute(&state.pool)
     .await?;
     crate::audit::record(
@@ -202,7 +209,7 @@ pub async fn update_policy(
         "security.policy_updated",
         "security_policy",
         &tenant.company_id,
-        json!({"mode": mode}),
+        json!({"mode": mode, "auto_block_private_ips": payload.auto_block_private_ips}),
     )
     .await;
     Ok(Json(json!({
@@ -210,7 +217,8 @@ pub async fn update_policy(
         "auto_block_ips": payload.auto_block_ips,
         "auto_disable_users": payload.auto_disable_users,
         "auto_revoke_keys": payload.auto_revoke_keys,
-        "auto_isolate_assets": payload.auto_isolate_assets
+        "auto_isolate_assets": payload.auto_isolate_assets,
+        "auto_block_private_ips": payload.auto_block_private_ips
     })))
 }
 
