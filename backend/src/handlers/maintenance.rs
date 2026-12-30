@@ -292,6 +292,9 @@ pub async fn delete_company(
     let upload_dir =
         std::path::Path::new(&state.config.storage_dir).join(company_id.replace(['/', '\\'], "_"));
     let _ = tokio::fs::remove_dir_all(upload_dir).await;
+    if let Err(err) = crate::services::storage::purge_deleted_objects(&state).await {
+        tracing::warn!(error = %err.message, "quedan archivos pendientes de borrado");
+    }
     tracing::info!(company_id, "empresa eliminada con todos sus datos");
     Ok(Json(json!({"deleted": true})))
 }

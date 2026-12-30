@@ -53,7 +53,11 @@ async fn agent_auth(state: &AppState, headers: &HeaderMap) -> AppResult<(String,
             .bind(hash)
             .fetch_optional(&state.pool)
             .await?;
-    row.ok_or_else(|| AppError::unauthorized("token de agente inválido"))
+    let (asset_id, company_id) =
+        row.ok_or_else(|| AppError::unauthorized("token de agente inválido"))?;
+    let ip = crate::security::client_ip::client_ip(headers);
+    crate::security::firewall::ensure_ip_allowed(state, Some(&company_id), &ip).await?;
+    Ok((asset_id, company_id))
 }
 
 #[derive(Debug, Deserialize)]
@@ -425,9 +429,11 @@ pub(crate) async fn block_ip_scoped(
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT id FROM blocked_entities
          WHERE kind = 'ip' AND value = $1 AND active = TRUE
+           AND company_id IS NOT DISTINCT FROM $2
            AND (expires_at IS NULL OR expires_at > NOW()) LIMIT 1",
     )
     .bind(ip)
+    .bind(company_id)
     .fetch_optional(&state.pool)
     .await
     .ok()
@@ -1736,22 +1742,8 @@ fn default_interval() -> i64 {
 }
 
 fn validate_monitor_url(url: &str, production: bool) -> AppResult<(String, String)> {
-    let parsed = reqwest::Url::parse(url.trim())
-        .map_err(|_| AppError::bad_request("URL de monitorización inválida"))?;
-    if parsed.scheme() != "https" && !(!production && parsed.scheme() == "http") {
-        return Err(AppError::bad_request(
-            "la URL de monitorización debe usar https (http solo fuera de producción)",
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::bad_request("URL sin host"))?
-        .to_string();
-    if production && is_loopback_or_private(&host) {
-        return Err(AppError::bad_request(
-            "no se permite monitorizar hosts privados en producción",
-        ));
-    }
+    let parsed = crate::security::outbound_url::validate(url, production)?;
+    let host = parsed.host_str().unwrap_or_default().to_string();
     Ok((url.trim().to_string(), host))
 }
 
@@ -1846,19 +1838,23 @@ pub async fn run_monitoring(state: &AppState) -> AppResult<Value> {
     let mut down = 0;
     for (id, company_id, name, url, previous) in targets {
         checked += 1;
-        let result = state
-            .http
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await;
+        let result = match validate_monitor_url(&url, state.config.production) {
+            Ok(_) => state
+                .external_http
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+                .map_err(|err| err.to_string()),
+            Err(err) => Err(err.message),
+        };
         let (status, error) = match result {
             Ok(response) if response.status().is_success() => ("online", None),
             Ok(response) => (
                 "offline",
                 Some(format!("HTTP {}", response.status().as_u16())),
             ),
-            Err(err) => ("offline", Some(err.to_string())),
+            Err(err) => ("offline", Some(err)),
         };
         sqlx::query(
             "UPDATE monitor_targets

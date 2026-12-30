@@ -33,6 +33,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub ready: Arc<AtomicBool>,
     pub shutdown: Arc<tokio::sync::watch::Sender<bool>>,
+    pub external_http: reqwest::Client,
 }
 
 impl AppState {
@@ -42,6 +43,7 @@ impl AppState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let redis_url = config.redis_url.clone();
+        let external_http = security::outbound_url::client(config.production);
         let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
         Self {
             pool,
@@ -55,6 +57,7 @@ impl AppState {
             http,
             ready: Arc::new(AtomicBool::new(true)),
             shutdown: Arc::new(shutdown_tx),
+            external_http,
         }
     }
 }
@@ -644,6 +647,10 @@ pub fn app(state: AppState) -> Router {
             state.clone(),
             security::firewall::enforce_security,
         ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::client_ip::resolve_client_ip,
+        ))
         .with_state(state)
 }
 
@@ -651,7 +658,8 @@ pub async fn run(addr: std::net::SocketAddr, state: AppState) -> Result<(), std:
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let ready = state.ready.clone();
     let shutdown = state.shutdown.clone();
-    axum::serve(listener, app(state))
+    let service = app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, service)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             ready.store(false, std::sync::atomic::Ordering::SeqCst);

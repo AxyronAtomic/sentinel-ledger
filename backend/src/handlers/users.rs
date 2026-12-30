@@ -82,18 +82,8 @@ pub async fn update_user_role(
     .await?
     .ok_or_else(|| AppError::not_found("usuario no encontrado"))?;
 
-    if target.role == "administrador" && role != "administrador" && custom_role_id.is_none() {
-        let admins: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM users WHERE company_id = $1 AND role = 'administrador'",
-        )
-        .bind(&tenant.company_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if admins <= 1 {
-            return Err(AppError::conflict(
-                "la empresa debe conservar al menos un administrador",
-            ));
-        }
+    if role != "administrador" || custom_role_id.is_some() {
+        crate::db::admins::ensure_admin_remains(&mut tx, &tenant.company_id, &target.id).await?;
     }
 
     let updated = sqlx::query_as::<_, User>(
@@ -146,19 +136,8 @@ pub async fn update_user_active(
     .await?
     .ok_or_else(|| AppError::not_found("usuario no encontrado"))?;
 
-    if !payload.active && target.is_active && target.role == "administrador" {
-        let active_admins: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM users
-             WHERE company_id = $1 AND role = 'administrador' AND is_active = TRUE",
-        )
-        .bind(&tenant.company_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if active_admins <= 1 {
-            return Err(AppError::conflict(
-                "la empresa debe conservar al menos un administrador activo",
-            ));
-        }
+    if !payload.active {
+        crate::db::admins::ensure_admin_remains(&mut tx, &tenant.company_id, &target.id).await?;
     }
     let updated = sqlx::query_as::<_, User>(
         "UPDATE users SET is_active = $1

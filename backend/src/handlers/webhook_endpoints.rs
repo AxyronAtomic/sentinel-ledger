@@ -13,19 +13,6 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
-fn validate_url(url: &str, production: bool) -> AppResult<String> {
-    let trimmed = url.trim();
-    let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|_| AppError::bad_request("URL de webhook inválida"))?;
-    let scheme = parsed.scheme();
-    if scheme != "https" && !(!production && scheme == "http") {
-        return Err(AppError::bad_request(
-            "la URL del webhook debe usar https (http solo permitido fuera de producción)",
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
 fn validate_events(events: &[String]) -> AppResult<Vec<String>> {
     let mut normalized = Vec::new();
     for event in events {
@@ -67,7 +54,8 @@ pub async fn create_endpoint(
     if !tenant.can_manage_company() {
         return Err(AppError::forbidden("se requiere rol administrador"));
     }
-    let url = validate_url(&payload.url, state.config.production)?;
+    let url = crate::security::outbound_url::validate(&payload.url, state.config.production)
+        .map(|_| payload.url.trim().to_string())?;
     let events = validate_events(&payload.events)?;
     let secret = payload
         .secret
@@ -220,8 +208,9 @@ pub async fn test_endpoint(
     .await?;
     let body = serde_json::to_vec(&event).unwrap_or_default();
     let signature = crate::services::outbound::sign_payload(&secret, &body);
+    crate::security::outbound_url::validate(&url, state.config.production)?;
     let response = state
-        .http
+        .external_http
         .post(&url)
         .header("content-type", "application/json")
         .header("x-sentinel-event", "webhook.test")

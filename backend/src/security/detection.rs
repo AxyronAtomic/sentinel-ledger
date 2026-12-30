@@ -159,9 +159,11 @@ async fn block_ip_once(
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT id FROM blocked_entities
          WHERE kind = 'ip' AND value = $1 AND active = TRUE
+           AND company_id IS NOT DISTINCT FROM $2
            AND (expires_at IS NULL OR expires_at > NOW()) LIMIT 1",
     )
     .bind(ip)
+    .bind(company_id)
     .fetch_optional(&state.pool)
     .await
     .unwrap_or(None);
@@ -526,12 +528,14 @@ pub async fn classify_incident(
                     )
                 })
         }) {
-            let user: Option<String> =
-                sqlx::query_scalar("SELECT id FROM users WHERE email = $1 AND company_id = $2")
-                    .bind(&email)
-                    .bind(company_id)
-                    .fetch_optional(&state.pool)
-                    .await?;
+            let user: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM users
+                     WHERE email = $1 AND company_id = $2 AND role <> 'administrador'",
+            )
+            .bind(&email)
+            .bind(company_id)
+            .fetch_optional(&state.pool)
+            .await?;
             if let Some(user_id) = user {
                 sqlx::query("UPDATE users SET is_active = FALSE WHERE id = $1")
                     .bind(&user_id)
@@ -634,25 +638,24 @@ pub async fn run_detection(state: &AppState) -> Result<Value, crate::error::AppE
         });
     }
     #[allow(clippy::type_complexity)]
-    let mut groups: HashMap<(String, String), (Option<String>, i64, Vec<Value>)> = HashMap::new();
+    let mut groups: HashMap<(String, String, Option<String>), (i64, Vec<Value>)> = HashMap::new();
     for event in &raw {
-        let key = (event.event_type.clone(), event.ip.clone());
-        let entry = groups
-            .entry(key)
-            .or_insert((event.company_id.clone(), 0, Vec::new()));
-        entry.1 += 1;
-        if entry.0.is_none() {
-            entry.0 = event.company_id.clone();
-        }
-        if entry.2.len() < 5 {
+        let key = (
+            event.event_type.clone(),
+            event.ip.clone(),
+            event.company_id.clone(),
+        );
+        let entry = groups.entry(key).or_default();
+        entry.0 += 1;
+        if entry.1.len() < 5 {
             entry
-                .2
+                .1
                 .push(json!({"path": event.path, "details": event.details}));
         }
     }
 
     let mut threats = Vec::new();
-    for ((event_type, ip), (company_id, count, samples)) in &groups {
+    for ((event_type, ip, company_id), (count, samples)) in &groups {
         let (threshold, label, confidence, verdict) = match event_type.as_str() {
             "injection_attempt" => (1, "Intento de inyección", 0.92, "ataque_confirmado"),
             "login_failed" => (5, "Fuerza bruta de credenciales", 0.92, "ataque_confirmado"),

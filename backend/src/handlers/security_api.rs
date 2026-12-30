@@ -31,7 +31,7 @@ pub async fn list_events(
         chrono::DateTime<chrono::Utc>,
     )> = sqlx::query_as(
         "SELECT id, company_id, ip, event_type, path, details, processed_at, created_at
-             FROM security_events WHERE company_id = $1 OR company_id IS NULL
+             FROM security_events WHERE company_id = $1
              ORDER BY created_at DESC LIMIT 200",
     )
     .bind(&tenant.company_id)
@@ -67,7 +67,7 @@ pub async fn list_blocked(
     )> = sqlx::query_as(
         "SELECT id, kind, value, reason, incident_id, expires_at, active, created_at
              FROM blocked_entities
-             WHERE company_id = $1 OR company_id IS NULL
+             WHERE company_id = $1
              ORDER BY created_at DESC LIMIT 200",
     )
     .bind(&tenant.company_id)
@@ -96,7 +96,7 @@ pub async fn unblock_entity(
     }
     let affected = sqlx::query(
         "UPDATE blocked_entities SET active = FALSE
-         WHERE id = $1 AND (company_id = $2 OR company_id IS NULL)",
+         WHERE id = $1 AND company_id = $2",
     )
     .bind(&block_id)
     .bind(&tenant.company_id)

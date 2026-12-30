@@ -66,9 +66,14 @@ pub async fn process_jobs(state: &AppState, limit: i64) -> AppResult<usize> {
                 crate::services::outbound::retry_failed_deliveries(state).await;
                 Ok(())
             }
-            "maintenance.cleanup" => crate::handlers::maintenance::run_cleanup(&state.pool)
-                .await
-                .map(|_| ()),
+            "maintenance.cleanup" => {
+                match crate::handlers::maintenance::run_cleanup(&state.pool).await {
+                    Ok(_) => crate::services::storage::purge_deleted_objects(state)
+                        .await
+                        .map(|_| ()),
+                    Err(err) => Err(err),
+                }
+            }
             "reports.due" => crate::handlers::reports::run_due_reports(state)
                 .await
                 .map(|_| ()),

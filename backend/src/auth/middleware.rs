@@ -27,6 +27,16 @@ struct AuthOutcome {
 pub async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     match authenticate(&state, &mut req).await {
         Ok(outcome) => {
+            let ip = crate::security::client_ip::client_ip(req.headers());
+            if let Err(err) = crate::security::firewall::ensure_ip_allowed(
+                &state,
+                Some(&outcome.tenant.company_id),
+                &ip,
+            )
+            .await
+            {
+                return err.into_response();
+            }
             let existing_csrf = get_cookie(req.headers(), CSRF_COOKIE);
             req.extensions_mut().insert(outcome.tenant);
             let mut response = next.run(req).await;
@@ -79,7 +89,7 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
             crate::security::detection::record_event(
                 &state.pool,
                 None,
-                &crate::security::firewall::client_ip(req.headers()),
+                &crate::security::client_ip::client_ip(req.headers()),
                 "invalid_api_key",
                 req.uri().path(),
                 serde_json::json!({}),
@@ -231,7 +241,7 @@ async fn deny_csrf(state: &AppState, headers: &HeaderMap, path: &str) {
     crate::security::detection::record_event(
         &state.pool,
         None,
-        &crate::security::firewall::client_ip(headers),
+        &crate::security::client_ip::client_ip(headers),
         "csrf_denied",
         path,
         serde_json::json!({}),

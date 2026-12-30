@@ -41,8 +41,17 @@ pub async fn dispatch_event(state: &AppState, company_id: &str, event_type: &str
     let text = describe_event(event_type, &data);
     for (channel_id, kind, destination) in channels {
         let (status, error) = match kind.as_str() {
+            "slack" | "teams"
+                if crate::security::outbound_url::validate(
+                    &destination,
+                    state.config.production,
+                )
+                .is_err() =>
+            {
+                ("failed", Some("destino no permitido".to_string()))
+            }
             "slack" | "teams" => match state
-                .http
+                .external_http
                 .post(&destination)
                 .json(&json!({"text": text}))
                 .send()

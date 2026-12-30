@@ -14,6 +14,15 @@ pub struct EffectiveAi {
 }
 
 impl EffectiveAi {
+    pub fn http_client<'a>(&self, state: &'a AppState) -> Option<&'a reqwest::Client> {
+        if self.mode != "byo" {
+            return Some(&state.http);
+        }
+        crate::security::outbound_url::validate(&self.base_url, state.config.production)
+            .ok()
+            .map(|_| &state.external_http)
+    }
+
     fn disabled() -> Self {
         Self {
             mode: "local".to_string(),

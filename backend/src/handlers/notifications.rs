@@ -87,13 +87,7 @@ pub async fn create_channel(
     if kind == "email" {
         validate_email(&destination)?;
     } else {
-        let parsed = reqwest::Url::parse(&destination)
-            .map_err(|_| AppError::bad_request("URL de destino inválida"))?;
-        if parsed.scheme() != "https" && !(!state.config.production && parsed.scheme() == "http") {
-            return Err(AppError::bad_request(
-                "Slack/Teams requieren https (http solo fuera de producción)",
-            ));
-        }
+        crate::security::outbound_url::validate(&destination, state.config.production)?;
     }
     let events = validate_events(&payload.events)?;
     let id = format!("CH-{}", &Uuid::new_v4().simple().to_string()[..12]);

@@ -1,3 +1,4 @@
+use crate::security::client_ip::client_ip;
 use crate::{error::AppError, AppState};
 use axum::{
     extract::{Request, State},
@@ -143,32 +144,8 @@ impl Default for RateLimiter {
     }
 }
 
-fn client_key(req: &Request) -> String {
-    if let Some(forwarded) = req.headers().get("x-forwarded-for") {
-        if let Ok(value) = forwarded.to_str() {
-            if let Some(first) = value
-                .split(',')
-                .next()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-            {
-                return first.to_string();
-            }
-        }
-    }
-    if let Some(real_ip) = req.headers().get("x-real-ip") {
-        if let Ok(value) = real_ip.to_str() {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    "unknown".to_string()
-}
-
 pub async fn limit_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let client = client_key(&req);
+    let client = client_ip(req.headers());
     let path = req.uri().path().to_string();
     let key = format!("{}:{}", path, client);
     if !state.rate_limiter.check(&key).await {

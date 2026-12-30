@@ -63,6 +63,7 @@ fn config_with(database_url: String) -> Config {
         sflow_default_company: None,
         snmp_trap_listen: None,
         snmp_trap_default_company: None,
+        trusted_proxies: vec![backend::security::network::IpNetwork::parse("127.0.0.1").unwrap()],
     }
 }
 
@@ -5412,23 +5413,9 @@ async fn autonomous_detection_blocks_ip_and_creates_verdict_incident() {
     let block_id = block["id"].as_str().unwrap().to_string();
     assert_eq!(block["active"], true);
 
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.9".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.9").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.10".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.10").await;
     assert_eq!(res.status(), StatusCode::OK);
 
     let incident: Option<(String, bool, f64)> = sqlx::query_as(
@@ -5454,14 +5441,7 @@ async fn autonomous_detection_blocks_ip_and_creates_verdict_incident() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.9".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.9").await;
     assert_eq!(res.status(), StatusCode::OK);
 
     // Política monitor: detecta y crea incidente pero no bloquea.
@@ -5497,14 +5477,7 @@ async fn autonomous_detection_blocks_ip_and_creates_verdict_incident() {
         .await
         .unwrap();
     assert_eq!(json_body(res).await["blocked_ips"], 0);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.11".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.11").await;
     assert_eq!(res.status(), StatusCode::OK);
 
     let res = app
@@ -5540,14 +5513,7 @@ async fn incident_classification_distinguishes_attack_and_false_positive() {
     assert_eq!(incident["quarantined"], true);
     assert!(incident["verdict_confidence"].as_f64().unwrap() > 0.7);
 
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "203.0.113.55".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "203.0.113.55").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     let res = app
@@ -5589,14 +5555,7 @@ async fn incident_classification_distinguishes_attack_and_false_positive() {
     let benign = json_body(res).await;
     assert_eq!(benign["verdict"], "falso_positivo");
     assert_eq!(benign["quarantined"], false);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.77".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.77").await;
     assert_eq!(res.status(), StatusCode::OK);
 
     let res = app
@@ -5625,7 +5584,7 @@ async fn incident_classification_distinguishes_attack_and_false_positive() {
     let res = send_with_headers(
         &app,
         "GET",
-        "/api/incidents/search?q=1%27%20OR%201%3D1%20--",
+        "/api/incidents?q=1%27%20OR%201%3D1%20--",
         vec![("x-forwarded-for", "198.51.100.20".to_string())],
         None,
     )
@@ -6034,14 +5993,7 @@ async fn secops_monitoring_assets_detection_response_and_hardening_work() {
     assert_eq!(isolated["isolated"], true);
     assert_eq!(isolated["status"], "isolated");
 
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "203.0.113.66".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "203.0.113.66").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     let res = send_with_headers(
@@ -9897,4 +9849,179 @@ async fn public_catalog_conditions_match_prices_and_plan_scope() {
                 .any(|condition| condition.contains("1 empresa")));
         }
     }
+}
+
+async fn from_ip(app: &Router, ip: &str) -> Response<Body> {
+    send_with_headers(
+        app,
+        "GET",
+        "/api/incidents",
+        vec![
+            ("x-forwarded-for", ip.to_string()),
+            ("x-sentinel-company", "ACME-001".to_string()),
+            ("x-sentinel-user", "USR-ACME-ADMIN".to_string()),
+        ],
+        None,
+    )
+    .await
+}
+
+async fn register_tenant(app: &Router, email: &str, ip: &str) -> (String, String) {
+    let res = send_with_headers(
+        app,
+        "POST",
+        "/api/auth/register",
+        vec![("x-forwarded-for", ip.to_string())],
+        Some(json!({"email": email, "password": "Segura123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let body = json_body(res).await;
+    (
+        format!("Bearer {}", body["access_token"].as_str().unwrap()),
+        body["user"]["company_id"].as_str().unwrap().to_string(),
+    )
+}
+
+#[tokio::test]
+async fn tenant_incidents_cannot_block_another_company() {
+    let app = app(test_state().await);
+    let (victim, _) = register_tenant(&app, "victima@uno.test", "198.51.100.10").await;
+    let (attacker, _) = register_tenant(&app, "atacante@dos.test", "198.51.100.20").await;
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/incidents",
+        vec![
+            ("authorization", attacker),
+            ("x-forwarded-for", "198.51.100.20".to_string()),
+        ],
+        Some(json!({
+            "title": "malware ransomware",
+            "severity": "alta",
+            "summary": "origen 198.51.100.10"
+        })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = send_with_headers(
+        &app,
+        "GET",
+        "/api/incidents",
+        vec![
+            ("authorization", victim),
+            ("x-forwarded-for", "198.51.100.10".to_string()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn registration_cannot_join_an_existing_company() {
+    let app = app(test_state().await);
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/register",
+        vec![],
+        Some(json!({
+            "email": "intruso@x.test",
+            "password": "Segura123!",
+            "company_id": "ACME-001"
+        })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn forwarded_header_is_ignored_without_trusted_proxy() {
+    let mut config = config_with(base_url());
+    config.trusted_proxies.clear();
+    let app = app(test_state_with(config).await);
+    let mut last = StatusCode::OK;
+    for attempt in 0..40 {
+        last = send_with_headers(
+            &app,
+            "POST",
+            "/api/auth/login",
+            vec![("x-forwarded-for", format!("203.0.113.{attempt}"))],
+            Some(json!({"email": "nadie@x.test", "password": "Incorrecta123!"})),
+        )
+        .await
+        .status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn search_terms_are_not_treated_as_attacks() {
+    let app = app(test_state().await);
+    let res = app
+        .oneshot(acme("GET", "/api/search?q=union%20select", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn last_administrator_cannot_be_removed_through_scim() {
+    let app = app(test_state().await);
+    let res = app
+        .clone()
+        .oneshot(acme_admin(
+            "POST",
+            "/api/scim/tokens",
+            Some(json!({"name": "idp"})),
+        ))
+        .await
+        .unwrap();
+    let token = json_body(res).await["token"].as_str().unwrap().to_string();
+    let res = send_with_headers(
+        &app,
+        "DELETE",
+        "/scim/v2/Users/USR-ACME-ADMIN",
+        vec![("authorization", format!("Bearer {token}"))],
+        None,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn deleted_attachments_are_purged_from_storage() {
+    let state = test_state().await;
+    let file = std::path::Path::new(&state.config.storage_dir).join("purge/test.txt");
+    tokio::fs::create_dir_all(file.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(&file, b"x").await.unwrap();
+    let incident: String =
+        sqlx::query_scalar("SELECT id FROM incidents WHERE company_id = 'ACME-001' LIMIT 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO attachments
+            (id, company_id, incident_id, uploaded_by, filename, content_type, size_bytes, storage_path)
+         VALUES ('ATT-PURGE', 'ACME-001', $1, 'USR-ACME-ADMIN', 'test.txt', 'text/plain', 1,
+                 'purge/test.txt')",
+    )
+    .bind(&incident)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM attachments WHERE id = 'ATT-PURGE'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let purged = backend::services::storage::purge_deleted_objects(&state)
+        .await
+        .unwrap();
+    assert_eq!(purged, 1);
+    assert!(!file.exists());
 }

@@ -1473,73 +1473,8 @@ async fn upsert_feed_indicators(
 }
 
 fn validate_feed_url(url: &str, production: bool) -> AppResult<String> {
-    let trimmed = url.trim();
-    let parsed =
-        reqwest::Url::parse(trimmed).map_err(|_| AppError::bad_request("URL de feed inválida"))?;
-    if parsed.scheme() != "https" && !(!production && parsed.scheme() == "http") {
-        return Err(AppError::bad_request(
-            "la URL del feed debe usar https (http solo fuera de producción)",
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::bad_request("URL sin host"))?;
-    if production && crate::security::firewall::is_loopback_or_private(host) {
-        return Err(AppError::bad_request(
-            "no se permiten feeds en hosts privados en producción",
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn blocked_feed_addr(addr: std::net::IpAddr) -> bool {
-    match addr {
-        std::net::IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || crate::security::firewall::is_loopback_or_private(&v4.to_string())
-        }
-        std::net::IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || crate::security::firewall::is_loopback_or_private(&v6.to_string())
-        }
-    }
-}
-
-async fn ensure_feed_target_allowed(url: &str, production: bool) -> AppResult<()> {
-    if !production {
-        return Ok(());
-    }
-    let parsed =
-        reqwest::Url::parse(url).map_err(|_| AppError::bad_request("URL de feed inválida"))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::bad_request("URL sin host"))?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| AppError::bad_request("no se pudo resolver el host del feed"))?;
-    let mut resolved = false;
-    for addr in addrs {
-        resolved = true;
-        if blocked_feed_addr(addr.ip()) {
-            return Err(AppError::bad_request(
-                "el feed resuelve a una IP privada o loopback",
-            ));
-        }
-    }
-    if !resolved {
-        return Err(AppError::bad_request(
-            "el host del feed no resolvió direcciones",
-        ));
-    }
-    Ok(())
+    crate::security::outbound_url::validate(url, production)?;
+    Ok(url.trim().to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1679,16 +1614,14 @@ async fn ingest_feed(state: &AppState, company_id: &str, feed_id: &str) -> AppRe
         return Err(AppError::not_found("feed no encontrado"));
     };
     let result: AppResult<Vec<ParsedIndicator>> = async {
-        ensure_feed_target_allowed(&url, state.config.production).await?;
-        let client = reqwest::Client::builder()
+        validate_feed_url(&url, state.config.production)?;
+        let response = state
+            .external_http
+            .get(&url)
             .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|err| AppError::bad_request(format!("cliente HTTP inválido: {err}")))?;
-        let response =
-            client.get(&url).send().await.map_err(|err| {
-                AppError::bad_request(format!("no se pudo descargar feed: {err}"))
-            })?;
+            .send()
+            .await
+            .map_err(|err| AppError::bad_request(format!("no se pudo descargar feed: {err}")))?;
         if !response.status().is_success() {
             return Err(AppError::bad_request(format!(
                 "feed respondió con estado {}",
@@ -4618,7 +4551,7 @@ pub async fn rollback_playbook_run(
                 let affected = sqlx::query(
                     "UPDATE blocked_entities SET active = FALSE
                      WHERE kind = 'ip' AND value = $1 AND active = TRUE
-                       AND (company_id = $2 OR company_id IS NULL)",
+                       AND company_id = $2",
                 )
                 .bind(ip)
                 .bind(&tenant.company_id)

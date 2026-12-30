@@ -19,11 +19,16 @@ fi
 
 : "${DATABASE_URL:?Define DATABASE_URL}"
 : "${JWT_SECRET:?Define JWT_SECRET (mínimo 32 caracteres)}"
+: "${FORENSIC_SEAL_KEY:?Define FORENSIC_SEAL_KEY (mínimo 32 caracteres)}"
 export ENVIRONMENT="${ENVIRONMENT:-production}"
 export SENTINEL_LEDGER_ADDR="${SENTINEL_LEDGER_ADDR:-127.0.0.1:3000}"
 
 if [ "${#JWT_SECRET}" -lt 32 ]; then
     echo "❌ JWT_SECRET debe tener al menos 32 caracteres."
+    exit 1
+fi
+if [ "${#FORENSIC_SEAL_KEY}" -lt 32 ]; then
+    echo "❌ FORENSIC_SEAL_KEY debe tener al menos 32 caracteres."
     exit 1
 fi
 

@@ -125,7 +125,7 @@ Requisitos: Rust, PostgreSQL 16 y, opcionalmente, Redis 7 y Docker Compose.
 
 ```bash
 cp .env.example .env.local
-set -a; source .env.local; set +a
+set -a; source .env.local; set +a   # .env.example usa ENVIRONMENT=development
 cargo run -p backend -- --migrate
 cargo build --release -p backend
 ./target/release/backend
@@ -138,9 +138,9 @@ mantén los secretos fuera del repositorio.
 Para pruebas locales con datos de desarrollo, `.env.example` incluye
 `SEED_DEMO_DATA=true` (solo inserta datos si la base está vacía) y
 `LEGACY_TENANT_HEADERS=true` (cabeceras `X-Sentinel-Company`/`X-Sentinel-User`).
-En producción ambas deben permanecer desactivadas; con
-`ENVIRONMENT=production` el arranque exige `JWT_SECRET` y `FORENSIC_SEAL_KEY`
-de al menos 32 caracteres.
+En producción ambas están prohibidas; con `ENVIRONMENT=production` (valor por
+defecto si no se define `ENVIRONMENT`) el arranque exige `JWT_SECRET` y
+`FORENSIC_SEAL_KEY` de al menos 32 caracteres y rechaza `EXPOSE_RESET_LINKS=true`.
 
 ### Variables principales
 
@@ -178,6 +178,26 @@ con sus `*_DEFAULT_COMPANY_ID`.
 - Cabeceras de seguridad en todas las respuestas (`CSP`, `X-Frame-Options`,
   `nosniff`, `Referrer-Policy`, `Permissions-Policy`, `no-store` y HSTS en
   producción). El JavaScript/CSS se sirve desde `/static/*`.
+- **IP de cliente y proxies confiables**: `X-Forwarded-For` solo se acepta
+  desde redes incluidas en `TRUSTED_PROXIES` (IP/CIDR separadas por coma); el
+  middleware resuelve la IP real desde la derecha y la usa en rate limiting,
+  bloqueo y auditoría. Sin `TRUSTED_PROXIES`, la cabecera se ignora.
+- **Aislamiento de bloqueos**: `blocked_entities` y `security_events` se
+  consultan por `company_id`; un incidente de una empresa no puede bloquear a
+  otra. Las IPs privadas solo se bloquean con opt-in del tenant y loopback nunca.
+- **SSRF saliente**: webhooks, notificaciones Slack/Teams, feeds de threat intel,
+  sondas de monitorización y proveedores IA BYO se validan contra destinos
+  internos en producción y usan un cliente HTTP sin proxy ni redirecciones con
+  resolución DNS filtrada a IPs públicas.
+- **Registro**: crear una empresa nueva es libre; unirse a una empresa existente
+  requiere invitación (`company_id` en `/api/auth/register` se rechaza con 403).
+- **Producción estricta**: `ENVIRONMENT` es `production` por defecto; el arranque
+  exige `JWT_SECRET` y `FORENSIC_SEAL_KEY` (>=32, no placeholders) y rechaza
+  `LEGACY_TENANT_HEADERS=true`, `EXPOSE_RESET_LINKS=true` o
+  `SEED_DEMO_DATA=true`.
+- **Borrado de adjuntos**: un trigger encola `storage_deletions`; el worker
+  (`maintenance.cleanup`) y el borrado de empresa purgan los archivos locales o
+  S3 y reintentan los fallos.
 - El acceso comercial y los permisos operativos son independientes: una
   suscripción inactiva bloquea rutas operativas, pero el rol y los permisos se
   mantienen en la empresa.
@@ -247,8 +267,8 @@ BIN=./target/release/backend ./scripts/ha-smoke.sh
 
 ## Despliegue y operación
 
-- `scripts/deploy-prod.sh` valida variables, ejecuta migraciones y compila
-  release.
+- `scripts/deploy-prod.sh` valida `JWT_SECRET`, `FORENSIC_SEAL_KEY`,
+  `DATABASE_URL`, ejecuta migraciones y compila release.
 - `docker compose up --build` levanta PostgreSQL, Redis y la aplicación.
 - Migraciones reversibles en `backend/migrations/*.up.sql` y `*.down.sql`.
 - `/readyz` devuelve `503` si la base de datos no está disponible o el proceso
@@ -260,6 +280,7 @@ BIN=./target/release/backend ./scripts/ha-smoke.sh
 
 ## Documentación
 
+- [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md): diagrama de arquitectura y flujo de datos.
 - [docs/SECOPS.md](docs/SECOPS.md): módulos SecOps, API y límites operativos.
 - [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md): instalación de agentes,
   autoinstalación de herramientas, artefactos y firma condicional.

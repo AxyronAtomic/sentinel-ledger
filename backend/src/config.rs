@@ -1,4 +1,7 @@
+use crate::security::network::IpNetwork;
 use std::env;
+
+const PLACEHOLDER_SECRETS: &[&str] = &["cambia", "change-me", "changeme", "dev-only"];
 
 #[derive(Clone, Debug)]
 pub struct StripeConfig {
@@ -83,13 +86,14 @@ pub struct Config {
     pub sflow_default_company: Option<String>,
     pub snmp_trap_listen: Option<String>,
     pub snmp_trap_default_company: Option<String>,
+    pub trusted_proxies: Vec<IpNetwork>,
 }
 
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         let _ = dotenvy::dotenv();
 
-        let environment = env::var("ENVIRONMENT").unwrap_or_else(|_| "development".to_string());
+        let environment = env::var("ENVIRONMENT").unwrap_or_else(|_| "production".to_string());
         let production = environment == "production";
 
         let jwt_secret = match env::var("JWT_SECRET") {
@@ -105,6 +109,22 @@ impl Config {
         if production && jwt_secret.len() < 32 {
             return Err("JWT_SECRET debe tener al menos 32 caracteres en producción".to_string());
         }
+        if production && is_placeholder_secret(&jwt_secret) {
+            return Err("JWT_SECRET usa un valor de ejemplo; genera uno aleatorio".to_string());
+        }
+        if production {
+            for name in [
+                "LEGACY_TENANT_HEADERS",
+                "EXPOSE_RESET_LINKS",
+                "SEED_DEMO_DATA",
+            ] {
+                if parse_bool(name, false) {
+                    return Err(format!("{name} no puede activarse en producción"));
+                }
+            }
+        }
+        let trusted_proxies =
+            IpNetwork::parse_list(&env::var("TRUSTED_PROXIES").unwrap_or_default())?;
 
         let jwt_expires_secs =
             parse_duration_secs(&env::var("JWT_EXPIRES_IN").unwrap_or_else(|_| "24h".to_string()))?;
@@ -331,6 +351,7 @@ impl Config {
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
+            trusted_proxies,
         })
     }
 
@@ -340,6 +361,13 @@ impl Config {
             .as_ref()
             .is_some_and(|stripe| stripe.price_id.is_some())
     }
+}
+
+fn is_placeholder_secret(secret: &str) -> bool {
+    let lower = secret.to_ascii_lowercase();
+    PLACEHOLDER_SECRETS
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 fn parse_bool(name: &str, default: bool) -> bool {

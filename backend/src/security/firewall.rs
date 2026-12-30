@@ -1,34 +1,14 @@
-use crate::{error::AppError, security::detection::record_event, AppState};
+use crate::{
+    error::{AppError, AppResult},
+    security::{client_ip::client_ip, detection::record_event},
+    AppState,
+};
 use axum::{
     extract::{Request, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
 };
-
-pub fn client_ip(headers: &HeaderMap) -> String {
-    if let Some(forwarded) = headers.get("x-forwarded-for") {
-        if let Ok(value) = forwarded.to_str() {
-            if let Some(first) = value
-                .split(',')
-                .next()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                return first.to_string();
-            }
-        }
-    }
-    if let Some(real_ip) = headers.get("x-real-ip") {
-        if let Ok(value) = real_ip.to_str() {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    "unknown".to_string()
-}
 
 fn normalize_ip(ip: &str) -> String {
     let trimmed = ip.trim().trim_start_matches('[').trim_end_matches(']');
@@ -132,11 +112,11 @@ fn suspicious_pattern(uri: &str) -> Option<&'static str> {
 
 pub async fn enforce_security(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let ip = client_ip(req.headers());
-    let uri = req
-        .uri()
-        .path_and_query()
-        .map(|value| value.as_str().to_string())
-        .unwrap_or_else(|| req.uri().path().to_string());
+    let path = req.uri().path();
+    let uri = match req.uri().query() {
+        Some(query) if !is_search_path(path) => format!("{path}?{query}"),
+        _ => path.to_string(),
+    };
     if let Some(pattern) = suspicious_pattern(&uri) {
         record_event(
             &state.pool,
@@ -149,35 +129,51 @@ pub async fn enforce_security(State(state): State<AppState>, req: Request, next:
         .await;
         return AppError::bad_request("solicitud bloqueada por patrón de ataque").into_response();
     }
-    // Check all address classes: loopback is never added to blocked_entities,
-    // while private/ULA blocks are only created when a tenant explicitly opts
-    // in via auto_block_private_ips. This makes that opt-in actually enforce.
+    if let Err(err) = ensure_ip_allowed(&state, None, &ip).await {
+        return err.into_response();
+    }
+    next.run(req).await
+}
+
+fn is_search_path(path: &str) -> bool {
+    matches!(path, "/api/search" | "/api/incidents/search")
+}
+
+/// Comprueba si la IP está bloqueada para el tenant indicado (o para bloqueos
+/// globales cuando `company_id` es `None`). Loopback nunca se añade a
+/// `blocked_entities`; las IPs privadas solo se bloquean si el tenant activa
+/// `auto_block_private_ips`, y aquí se respeta ese bloqueo opt-in.
+pub async fn ensure_ip_allowed(
+    state: &AppState,
+    company_id: Option<&str>,
+    ip: &str,
+) -> AppResult<()> {
+    if ip.trim().is_empty() || ip == "unknown" {
+        return Ok(());
+    }
     let blocked: Option<String> = sqlx::query_scalar(
         "SELECT id FROM blocked_entities
          WHERE kind = 'ip' AND value = $1 AND active = TRUE
+           AND company_id IS NOT DISTINCT FROM $2
            AND (expires_at IS NULL OR expires_at > NOW())
          LIMIT 1",
     )
-    .bind(&ip)
+    .bind(ip)
+    .bind(company_id)
     .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
-    if blocked.is_some() {
-        state
-            .metrics
-            .auth_events
-            .with_label_values(&["security", "blocked_ip"])
-            .inc();
-        return (
-            StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({
-                "error": "acceso bloqueado por política de seguridad",
-                "status": 403
-            })),
-        )
-            .into_response();
+    .await?;
+    if blocked.is_none() {
+        return Ok(());
     }
-    next.run(req).await
+    state
+        .metrics
+        .auth_events
+        .with_label_values(&["security", "blocked_ip"])
+        .inc();
+    Err(AppError::new(
+        StatusCode::FORBIDDEN,
+        "acceso bloqueado por política de seguridad",
+    ))
 }
 
 pub async fn block_entity(
