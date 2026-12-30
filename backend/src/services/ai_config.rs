@@ -43,6 +43,17 @@ async fn plan_allows_advanced_ai(state: &AppState, company_id: &str) -> bool {
         })
 }
 
+impl EffectiveAi {
+    pub fn http_client<'a>(&self, state: &'a AppState) -> Option<&'a reqwest::Client> {
+        if self.mode != "byo" {
+            return Some(&state.http);
+        }
+        crate::security::outbound_url::validate(&self.base_url, state.config.production)
+            .ok()
+            .map(|_| &state.external_http)
+    }
+}
+
 pub async fn effective_ai(state: &AppState, company_id: &str) -> EffectiveAi {
     #[allow(clippy::type_complexity)]
     let row: Option<(

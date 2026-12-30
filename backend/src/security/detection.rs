@@ -33,16 +33,15 @@ struct Policy {
     mode: String,
     auto_block_ips: bool,
     auto_disable_users: bool,
+    #[allow(dead_code)]
     auto_isolate_assets: bool,
-    auto_block_private_ips: bool,
 }
 
 async fn load_policy(pool: &sqlx::PgPool, company_id: Option<&str>) -> Policy {
     if let Some(company_id) = company_id {
-        if let Ok(Some((mode, block, disable, isolate, block_private))) =
-            sqlx::query_as::<_, (String, bool, bool, bool, bool)>(
-                "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets,
-                        auto_block_private_ips
+        if let Ok(Some((mode, block, disable, isolate))) =
+            sqlx::query_as::<_, (String, bool, bool, bool)>(
+                "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets
                  FROM security_policies WHERE company_id = $1",
             )
             .bind(company_id)
@@ -54,7 +53,6 @@ async fn load_policy(pool: &sqlx::PgPool, company_id: Option<&str>) -> Policy {
                 auto_block_ips: block,
                 auto_disable_users: disable,
                 auto_isolate_assets: isolate,
-                auto_block_private_ips: block_private,
             };
         }
     }
@@ -63,7 +61,6 @@ async fn load_policy(pool: &sqlx::PgPool, company_id: Option<&str>) -> Policy {
         auto_block_ips: true,
         auto_disable_users: false,
         auto_isolate_assets: true,
-        auto_block_private_ips: false,
     }
 }
 
@@ -95,54 +92,21 @@ async fn record_action(
     .await;
 }
 
-/// Extract every syntactically valid IPv4/IPv6 address from free text.
-/// Loopback and private addresses are returned so callers can emit explicit
-/// skipped containment records or apply an opt-in private blocking policy.
-fn candidate_ips(text: &str) -> Vec<String> {
-    static IPV4_RE: OnceLock<Regex> = OnceLock::new();
-    static IPV6_RE: OnceLock<Regex> = OnceLock::new();
-    let v4_regex = IPV4_RE.get_or_init(|| Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
-    let v6_regex = IPV6_RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}|::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?",
-        )
-        .unwrap()
-    });
+fn ipv4s_in(text: &str) -> Vec<String> {
+    static IP_RE: OnceLock<Regex> = OnceLock::new();
+    let regex = IP_RE.get_or_init(|| Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
     let mut ips = Vec::new();
-    for found in v4_regex
-        .find_iter(text)
-        .map(|m| m.as_str().to_string())
-        .chain(v6_regex.find_iter(text).map(|m| m.as_str().to_string()))
-    {
-        let canonical = match found.parse::<std::net::IpAddr>() {
-            Ok(ip) => ip.to_string(),
-            Err(_) => continue,
-        };
-        if !ips.contains(&canonical) {
-            ips.push(canonical);
+    for found in regex.find_iter(text) {
+        let ip = found.as_str();
+        let valid = ip.split('.').all(|part| part.parse::<u8>().is_ok());
+        if valid
+            && !ips.contains(&ip.to_string())
+            && !crate::security::firewall::is_loopback_or_private(ip)
+        {
+            ips.push(ip.to_string());
         }
     }
     ips
-}
-
-fn is_blockable_ip(ip: &str, allow_private: bool) -> bool {
-    if ip.trim().is_empty() || ip == "unknown" {
-        return false;
-    }
-    if crate::security::firewall::is_loopback(ip) {
-        return false;
-    }
-    !crate::security::firewall::is_private(ip) || allow_private
-}
-
-fn block_skip_reason(ip: &str, allow_private: bool) -> Option<&'static str> {
-    if crate::security::firewall::is_loopback(ip) {
-        Some("loopback_protected")
-    } else if crate::security::firewall::is_private(ip) && !allow_private {
-        Some("private_ip_policy_disabled")
-    } else {
-        None
-    }
 }
 
 async fn block_ip_once(
@@ -151,17 +115,18 @@ async fn block_ip_once(
     ip: &str,
     reason: &str,
     incident_id: Option<&str>,
-    allow_private: bool,
 ) -> Option<String> {
-    if !is_blockable_ip(ip, allow_private) {
+    if crate::security::firewall::is_loopback_or_private(ip) {
         return None;
     }
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT id FROM blocked_entities
          WHERE kind = 'ip' AND value = $1 AND active = TRUE
+           AND company_id IS NOT DISTINCT FROM $2
            AND (expires_at IS NULL OR expires_at > NOW()) LIMIT 1",
     )
     .bind(ip)
+    .bind(company_id)
     .fetch_optional(&state.pool)
     .await
     .unwrap_or(None);
@@ -179,115 +144,6 @@ async fn block_ip_once(
     )
     .await
     .ok()
-}
-
-async fn isolate_assets_matching_ip(
-    state: &AppState,
-    company_id: &str,
-    ip: &str,
-    incident_id: &str,
-    block_private: bool,
-    reason: &str,
-    actions: &mut Vec<Value>,
-) {
-    if ip.trim().is_empty() || ip == "unknown" {
-        return;
-    }
-    let assets: Vec<(String, String, String)> = match sqlx::query_as(
-        "SELECT id, hostname, ip FROM assets
-         WHERE company_id = $1 AND ip = $2 AND isolated = FALSE
-         ORDER BY created_at LIMIT 5",
-    )
-    .bind(company_id)
-    .bind(ip)
-    .fetch_all(&state.pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(_) => return,
-    };
-    for (asset_id, hostname, asset_ip) in assets {
-        let updated = sqlx::query(
-            "UPDATE assets SET isolated = TRUE, status = 'isolated'
-             WHERE id = $1 AND company_id = $2 AND isolated = FALSE",
-        )
-        .bind(&asset_id)
-        .bind(company_id)
-        .execute(&state.pool)
-        .await;
-        if updated.map(|r| r.rows_affected() == 0).unwrap_or(true) {
-            continue;
-        }
-        let _ = sqlx::query(
-            "INSERT INTO asset_commands (id, company_id, asset_id, command_type, args)
-             VALUES ($1, $2, $3, 'isolate_network', '{}'::jsonb)",
-        )
-        .bind(format!(
-            "CMD-{}",
-            &Uuid::new_v4().simple().to_string()[..12]
-        ))
-        .bind(company_id)
-        .bind(&asset_id)
-        .execute(&state.pool)
-        .await;
-        if !asset_ip.is_empty() {
-            if is_blockable_ip(&asset_ip, block_private) {
-                if let Some(block_id) = block_ip_once(
-                    state,
-                    Some(company_id),
-                    &asset_ip,
-                    reason,
-                    Some(incident_id),
-                    block_private,
-                )
-                .await
-                {
-                    record_action(
-                        &state.pool,
-                        company_id,
-                        Some(incident_id),
-                        "block_ip",
-                        &asset_ip,
-                        "executed",
-                        json!({"blocked_entity_id": block_id, "asset_id": asset_id}),
-                    )
-                    .await;
-                    actions.push(
-                        json!({"action": "block_ip", "target": asset_ip, "status": "executed"}),
-                    );
-                }
-            } else if let Some(skip_reason) = block_skip_reason(&asset_ip, block_private) {
-                record_action(
-                    &state.pool,
-                    company_id,
-                    Some(incident_id),
-                    "block_ip",
-                    &asset_ip,
-                    "skipped",
-                    json!({"reason": skip_reason, "asset_id": asset_id}),
-                )
-                .await;
-                actions.push(json!({"action": "block_ip", "target": asset_ip, "status": "skipped", "reason": skip_reason}));
-            }
-        }
-        record_action(
-            &state.pool,
-            company_id,
-            Some(incident_id),
-            "isolate_asset",
-            &hostname,
-            "executed",
-            json!({"asset_id": asset_id, "ip": asset_ip, "queued_command": "isolate_network"}),
-        )
-        .await;
-        actions.push(json!({
-            "action": "isolate_asset",
-            "target": hostname,
-            "status": "executed",
-            "asset_id": asset_id,
-            "queued_command": "isolate_network"
-        }));
-    }
 }
 
 pub async fn classify_incident(
@@ -441,67 +297,23 @@ pub async fn classify_incident(
         .await;
         actions.push(json!({"action": "quarantine_incident", "status": status}));
 
-        let allow_private = policy.auto_block_private_ips;
-        let ips = candidate_ips(&text);
         if enforce && policy.auto_block_ips {
-            for ip in &ips {
-                if is_blockable_ip(ip, allow_private) {
-                    if let Some(block_id) = block_ip_once(
-                        state,
-                        Some(company_id),
-                        ip,
-                        &reason,
-                        Some(incident_id),
-                        allow_private,
-                    )
-                    .await
-                    {
-                        record_action(
-                            &state.pool,
-                            company_id,
-                            Some(incident_id),
-                            "block_ip",
-                            ip,
-                            "executed",
-                            json!({"blocked_entity_id": block_id}),
-                        )
-                        .await;
-                        actions.push(
-                            json!({"action": "block_ip", "target": ip, "status": "executed"}),
-                        );
-                    }
-                } else if let Some(skip_reason) = block_skip_reason(ip, allow_private) {
+            for ip in ipv4s_in(&text) {
+                if let Some(block_id) =
+                    block_ip_once(state, Some(company_id), &ip, &reason, Some(incident_id)).await
+                {
                     record_action(
                         &state.pool,
                         company_id,
                         Some(incident_id),
                         "block_ip",
-                        ip,
-                        "skipped",
-                        json!({"reason": skip_reason}),
+                        &ip,
+                        "executed",
+                        json!({"blocked_entity_id": block_id}),
                     )
                     .await;
-                    actions.push(json!({
-                        "action": "block_ip",
-                        "target": ip,
-                        "status": "skipped",
-                        "reason": skip_reason
-                    }));
+                    actions.push(json!({"action": "block_ip", "target": ip, "status": "executed"}));
                 }
-            }
-        }
-        if enforce && policy.auto_isolate_assets {
-            for ip in &ips {
-                isolate_assets_matching_ip(
-                    state,
-                    company_id,
-                    ip,
-                    incident_id,
-                    allow_private,
-                    &reason,
-                    &mut actions,
-                )
-                .await;
             }
         }
     }
@@ -526,12 +338,14 @@ pub async fn classify_incident(
                     )
                 })
         }) {
-            let user: Option<String> =
-                sqlx::query_scalar("SELECT id FROM users WHERE email = $1 AND company_id = $2")
-                    .bind(&email)
-                    .bind(company_id)
-                    .fetch_optional(&state.pool)
-                    .await?;
+            let user: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM users
+                     WHERE email = $1 AND company_id = $2 AND role <> 'administrador'",
+            )
+            .bind(&email)
+            .bind(company_id)
+            .fetch_optional(&state.pool)
+            .await?;
             if let Some(user_id) = user {
                 sqlx::query("UPDATE users SET is_active = FALSE WHERE id = $1")
                     .bind(&user_id)
@@ -634,25 +448,24 @@ pub async fn run_detection(state: &AppState) -> Result<Value, crate::error::AppE
         });
     }
     #[allow(clippy::type_complexity)]
-    let mut groups: HashMap<(String, String), (Option<String>, i64, Vec<Value>)> = HashMap::new();
+    let mut groups: HashMap<(String, String, Option<String>), (i64, Vec<Value>)> = HashMap::new();
     for event in &raw {
-        let key = (event.event_type.clone(), event.ip.clone());
-        let entry = groups
-            .entry(key)
-            .or_insert((event.company_id.clone(), 0, Vec::new()));
-        entry.1 += 1;
-        if entry.0.is_none() {
-            entry.0 = event.company_id.clone();
-        }
-        if entry.2.len() < 5 {
+        let key = (
+            event.event_type.clone(),
+            event.ip.clone(),
+            event.company_id.clone(),
+        );
+        let entry = groups.entry(key).or_default();
+        entry.0 += 1;
+        if entry.1.len() < 5 {
             entry
-                .2
+                .1
                 .push(json!({"path": event.path, "details": event.details}));
         }
     }
 
     let mut threats = Vec::new();
-    for ((event_type, ip), (company_id, count, samples)) in &groups {
+    for ((event_type, ip, company_id), (count, samples)) in &groups {
         let (threshold, label, confidence, verdict) = match event_type.as_str() {
             "injection_attempt" => (1, "Intento de inyección", 0.92, "ataque_confirmado"),
             "login_failed" => (5, "Fuerza bruta de credenciales", 0.92, "ataque_confirmado"),
@@ -752,63 +565,29 @@ pub async fn run_detection(state: &AppState) -> Result<Value, crate::error::AppE
                 incidents_created += 1;
             }
         }
-        let allow_private = policy.auto_block_private_ips;
-        if enforce && policy.auto_block_ips && ip != "unknown" && !ip.trim().is_empty() {
-            if is_blockable_ip(&ip, allow_private) {
-                if let Some(block_id) = block_ip_once(
-                    state,
-                    company_id.as_deref(),
-                    &ip,
-                    label,
-                    incident_id.as_deref(),
-                    allow_private,
-                )
-                .await
-                {
-                    blocked_ips += 1;
-                    if let Some(company_id) = company_id.as_deref() {
-                        record_action(
-                            &state.pool,
-                            company_id,
-                            incident_id.as_deref(),
-                            "block_ip",
-                            &ip,
-                            "executed",
-                            json!({"blocked_entity_id": block_id, "events": count}),
-                        )
-                        .await;
-                    }
+        if enforce && policy.auto_block_ips {
+            if let Some(block_id) = block_ip_once(
+                state,
+                company_id.as_deref(),
+                &ip,
+                label,
+                incident_id.as_deref(),
+            )
+            .await
+            {
+                blocked_ips += 1;
+                if let Some(company_id) = company_id.as_deref() {
+                    record_action(
+                        &state.pool,
+                        company_id,
+                        incident_id.as_deref(),
+                        "block_ip",
+                        &ip,
+                        "executed",
+                        json!({"blocked_entity_id": block_id, "events": count}),
+                    )
+                    .await;
                 }
-            } else if let (Some(company_id), Some(skip_reason)) =
-                (company_id.as_deref(), block_skip_reason(&ip, allow_private))
-            {
-                record_action(
-                    &state.pool,
-                    company_id,
-                    incident_id.as_deref(),
-                    "block_ip",
-                    &ip,
-                    "skipped",
-                    json!({"reason": skip_reason, "events": count}),
-                )
-                .await;
-            }
-        }
-        if enforce && policy.auto_isolate_assets {
-            if let (Some(company_id), Some(incident_id)) =
-                (company_id.as_deref(), incident_id.as_deref())
-            {
-                let mut isolated_actions = Vec::new();
-                isolate_assets_matching_ip(
-                    state,
-                    company_id,
-                    &ip,
-                    incident_id,
-                    allow_private,
-                    label,
-                    &mut isolated_actions,
-                )
-                .await;
             }
         }
         if let (Some(company_id), Some(incident_id)) =

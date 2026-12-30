@@ -68,6 +68,7 @@ pub const TABLES: &[&str] = &[
     "forensic_seals",
     "ueba_settings",
     "ueba_suppressions",
+    "storage_deletions",
 ];
 
 pub const VALID_ROLES: &[&str] = &["lector", "analista", "aprobador", "administrador"];

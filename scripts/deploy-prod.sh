@@ -1,19 +1,15 @@
 #!/bin/bash
-# =============================================================================
 # Sentinel Ledger - Script de compilación para producción
-# =============================================================================
 # Uso: ./scripts/deploy-prod.sh
 # No guarda secretos en el script: exporta las variables en tu entorno o
 # cárgalas desde .env.production fuera del control de versiones.
-# =============================================================================
 
 set -euo pipefail
 
-echo "🚀 Sentinel Ledger - Preparación de producción"
-echo "================================================"
+echo "Sentinel Ledger - Preparación de producción"
 
 if ! command -v cargo &> /dev/null; then
-    echo "❌ Error: Cargo no encontrado. Instala Rust primero."
+    echo "Error: Cargo no encontrado. Instala Rust primero."
     exit 1
 fi
 
@@ -23,17 +19,17 @@ export ENVIRONMENT="${ENVIRONMENT:-production}"
 export SENTINEL_LEDGER_ADDR="${SENTINEL_LEDGER_ADDR:-127.0.0.1:3000}"
 
 if [ "${#JWT_SECRET}" -lt 32 ]; then
-    echo "❌ JWT_SECRET debe tener al menos 32 caracteres."
+    echo "JWT_SECRET debe tener al menos 32 caracteres."
     exit 1
 fi
 
-echo "📦 Ejecutando migraciones de PostgreSQL..."
+echo "Ejecutando migraciones de PostgreSQL..."
 cargo run --release -p backend -- --migrate
 
-echo "📦 Compilando en modo release..."
+echo "Compilando en modo release..."
 cargo build --release -p backend
 
-echo "✅ Compilación exitosa"
+echo "Compilación exitosa"
 echo "Inicia el servidor con:"
 echo "   ENVIRONMENT=production DATABASE_URL=... JWT_SECRET=... ./target/release/backend"
 echo "Endpoints de salud: /health y /metrics"

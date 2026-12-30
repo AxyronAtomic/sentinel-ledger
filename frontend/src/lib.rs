@@ -1,6 +1,4 @@
-/* ------------------------------------------------------------------ */
 /* HTML views and static assets                                       */
-/* ------------------------------------------------------------------ */
 
 pub fn commercial_page() -> &'static str {
     include_str!("commercial.html")
@@ -17,14 +15,13 @@ const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<a class="skip-link" href='#main-content'>Saltar al contenido principal</a>
 <header>
   <div class="topbar">
     <h1>Sentinel Ledger</h1>
-    <nav><a href="/comercial">Producto</a></nav>
+    <nav><a href="/comercial">Producto y propuesta</a></nav>
   </div>
 </header>
-<main class="auth-wrap" id="main-content" tabindex="-1">
+<div class="auth-wrap">
   <h2>Acceso al panel</h2>
   <p class="small">Inicia sesión con tu cuenta de Sentinel Ledger. La sesión usa cookies HttpOnly con protección CSRF y renovación automática.</p>
 
@@ -101,7 +98,7 @@ const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
       <p id="register-error" class="error" role="alert"></p>
     </form>
   </details>
-</main>
+</div>
 <script src="/static/auth.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/login.js"></script>
@@ -120,7 +117,6 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<a class="skip-link" href='#main-content'>Saltar al contenido principal</a>
 <header>
   <div class="topbar">
     <h1>Sentinel Ledger</h1>
@@ -133,7 +129,7 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
     </nav>
   </div>
 </header>
-<main class="container" id="main-content" tabindex="-1">
+<div class="container">
 <h2>Incidentes</h2>
 <div id="onboarding-card" class="card onboarding-card">
   <strong>Primeros pasos</strong>
@@ -174,7 +170,7 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
   <h2>API REST</h2>
   <p class="small">La API requiere sesión por cookie o <code>Authorization: Bearer &lt;token&gt;</code>. El panel obtiene los datos con tu sesión iniciada.</p>
 </div>
-</main>
+</div>
 <script src="/static/auth.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/incidents.js"></script>
@@ -194,7 +190,6 @@ const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<a class="skip-link" href='#main-content'>Saltar al contenido principal</a>
 <header>
   <div class="topbar">
     <h1>Sentinel Ledger</h1>
@@ -207,10 +202,10 @@ const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
     </nav>
   </div>
 </header>
-<main class="container" id="main-content" tabindex="-1">
+<div class="container">
 <h2 id="detail-title">Cargando detalle...</h2>
 <div id="detail-body" class="card">Cargando...</div>
-</main>
+</div>
 <script src="/static/auth.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/incident_detail.js"></script>
@@ -229,7 +224,6 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<a class="skip-link" href='#main-content'>Saltar al contenido principal</a>
 <header>
   <div class="topbar">
     <h1>Sentinel Ledger</h1>
@@ -242,37 +236,12 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
     </nav>
   </div>
 </header>
-<main class="container" id="main-content" tabindex="-1">
+<div class="container">
 <h2>Portal del cliente</h2>
 <h2>Empresa</h2>
 <div class="card" id="company">Cargando...</div>
 <h2>Usuario</h2>
 <div class="card" id="user">Cargando...</div>
-<div id="api-keys-section" hidden>
-<h2>Claves API personales</h2>
-<div class="card">
-  <p class="small">Las claves API actúan como tu usuario y respetan tus permisos. El valor completo solo se muestra una vez.</p>
-  <form id="api-key-form" class="form-spaced">
-    <label>Nombre
-      <input type="text" id="api-key-name" required maxlength="120" autocomplete="off" placeholder="Integración SIEM" />
-    </label>
-    <fieldset>
-      <legend>Scopes (ninguno = permisos actuales del usuario)</legend>
-      <label><input type="checkbox" name="api-key-scope" value="incidents.write" /> incidents.write</label>
-      <label><input type="checkbox" name="api-key-scope" value="proposals.approve" /> proposals.approve</label>
-      <label><input type="checkbox" name="api-key-scope" value="company.manage" /> company.manage</label>
-      <label><input type="checkbox" name="api-key-scope" value="data.export" /> data.export</label>
-      <label><input type="checkbox" name="api-key-scope" value="audit.read" /> audit.read</label>
-    </fieldset>
-    <label>Expiración en días (opcional)
-      <input type="number" id="api-key-expires" min="1" max="3650" placeholder="90" />
-    </label>
-    <button type="submit" id="api-key-submit">Crear clave API</button>
-  </form>
-  <p id="api-key-message" class="small" role="status"></p>
-  <div id="api-keys-list">Cargando...</div>
-</div>
-</div>
 <div id="security-section" hidden>
 <h2>Seguridad de la cuenta</h2>
 <div class="card">
@@ -303,7 +272,14 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <h2>Plan y facturación</h2>
 <div class="card" id="plans-list">
   <p class="small">Elige un plan y ciclo para abrir Stripe Checkout. Sin configuración de Stripe el cobro no se realiza.</p>
-  <div class="actions" id="billing-plans" aria-live="polite">Cargando planes...</div>
+  <div class="actions">
+    <button type="button" data-checkout-plan="equipo" data-checkout-cycle="monthly">Equipo mensual — USD 99</button>
+    <button type="button" data-checkout-plan="equipo" data-checkout-cycle="annual">Equipo anual — USD 990</button>
+    <button type="button" data-checkout-plan="empresa" data-checkout-cycle="monthly">Empresa mensual — USD 299</button>
+    <button type="button" data-checkout-plan="empresa" data-checkout-cycle="annual">Empresa anual — USD 2.988</button>
+    <button type="button" data-checkout-plan="corporativo" data-checkout-cycle="monthly">Corporativo mensual — USD 799</button>
+    <button type="button" data-checkout-plan="corporativo" data-checkout-cycle="annual">Corporativo anual — USD 7.990</button>
+  </div>
   <div class="actions">
     <button type="button" id="billing-portal" class="secondary">Portal de cliente Stripe</button>
   </div>
@@ -357,18 +333,6 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <p id="custom-role-message" class="small" role="status"></p>
   <div id="custom-roles-list">Cargando...</div>
 </div>
-<h2>Tokens SCIM 2.0</h2>
-<div class="card">
-  <p class="small">Usa <code>Authorization: Bearer &lt;token&gt;</code> en <code>/scim/v2/Users</code>. El token solo se muestra al crearlo.</p>
-  <form id="scim-token-form" class="form-spaced">
-    <label>Nombre
-      <input type="text" id="scim-token-name" required maxlength="120" autocomplete="off" placeholder="Okta provisioning" />
-    </label>
-    <button type="submit" id="scim-token-submit">Crear token SCIM</button>
-  </form>
-  <p id="scim-token-message" class="small" role="status"></p>
-  <div id="scim-tokens-list">Cargando...</div>
-</div>
 </div>
 <div id="webhooks-section" hidden>
 <h2>Webhooks salientes</h2>
@@ -389,13 +353,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 </div>
 <div id="audit-section" hidden>
 <h2>Auditoría</h2>
-<div class="card">
-  <div class="actions">
-    <button type="button" id="audit-export-csv" class="secondary">Exportar auditoría (CSV)</button>
-  </div>
-  <p id="audit-export-message" class="small" role="status"></p>
-  <div id="audit-list">Cargando...</div>
-</div>
+<div class="card" id="audit-list">Cargando...</div>
 </div>
 <div id="jobs-section" hidden>
 <h2>Salud de jobs en segundo plano</h2>
@@ -637,7 +595,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <p id="soc-playbook-message" class="small" role="status"></p>
   <div class="form-spaced">
     <label>ID de incidente para ejecutar o simular (opcional)
-      <input type="text" id="soc-playbook-incident" placeholder="ID del incidente" />
+      <input type="text" id="soc-playbook-incident" placeholder="INC-001" />
     </label>
     <p class="small">La simulación (dry-run) calcula qué pasos se ejecutarían y cuáles requieren aprobación sin persistir cambios ni ejecutar acciones.</p>
   </div>
@@ -705,7 +663,6 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
       </select>
     </label>
     <label><input type="checkbox" id="security-auto-block" checked /> Bloquear IPs automáticamente</label>
-    <label><input type="checkbox" id="security-auto-block-private" /> Bloquear IPs privadas/ULA/link-local (opt-in)</label>
     <label><input type="checkbox" id="security-auto-disable" /> Desactivar usuarios automáticamente</label>
     <div class="actions">
       <button type="submit" id="security-policy-submit">Guardar política</button>
@@ -841,7 +798,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="export-schedules-list">Cargando...</div>
 </div>
 </div>
-</main>
+</div>
 <script src="/static/auth.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/portal.js"></script>
@@ -874,10 +831,6 @@ pub fn static_asset(name: &str) -> Option<(&'static str, &'static str)> {
         "commercial.css" => Some((
             "text/css; charset=utf-8",
             include_str!("../static/commercial.css"),
-        )),
-        "commercial.js" => Some((
-            "application/javascript; charset=utf-8",
-            include_str!("../static/commercial.js"),
         )),
         "auth.js" => Some((
             "application/javascript; charset=utf-8",

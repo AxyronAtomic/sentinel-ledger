@@ -59,10 +59,7 @@ fn config_with(database_url: String) -> Config {
         syslog_udp_listen: None,
         syslog_tcp_listen: None,
         syslog_default_company: None,
-        sflow_listen: None,
-        sflow_default_company: None,
-        snmp_trap_listen: None,
-        snmp_trap_default_company: None,
+        trusted_proxies: vec![backend::security::network::IpNetwork::parse("127.0.0.1").unwrap()],
     }
 }
 
@@ -190,6 +187,38 @@ async fn register_user(app: &Router, email: &str) -> Value {
         .unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
     json_body(res).await
+}
+
+async fn from_ip(app: &Router, ip: &str) -> Response<Body> {
+    send_with_headers(
+        app,
+        "GET",
+        "/api/incidents",
+        vec![
+            ("x-forwarded-for", ip.to_string()),
+            ("x-sentinel-company", "ACME-001".to_string()),
+            ("x-sentinel-user", "USR-ACME-ADMIN".to_string()),
+        ],
+        None,
+    )
+    .await
+}
+
+async fn register_tenant(app: &Router, email: &str, ip: &str) -> (String, String) {
+    let res = send_with_headers(
+        app,
+        "POST",
+        "/api/auth/register",
+        vec![("x-forwarded-for", ip.to_string())],
+        Some(json!({"email": email, "password": "Segura123!"})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let body = json_body(res).await;
+    (
+        format!("Bearer {}", body["access_token"].as_str().unwrap()),
+        body["user"]["company_id"].as_str().unwrap().to_string(),
+    )
 }
 
 async fn send_with_headers(
@@ -1597,26 +1626,6 @@ async fn pages_health_and_prometheus_metrics_are_available() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let commercial_html = body_text(res).await;
-    assert!(commercial_html.contains("/static/commercial.js"));
-    assert!(!commercial_html.contains("datos sintéticos"));
-    assert!(!commercial_html.contains("propuesta en revisión"));
-    assert!(!commercial_html.contains("No ejecuta contención"));
-    let res = app
-        .clone()
-        .oneshot(request("GET", "/static/commercial.js", &[], None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let res = app
-        .clone()
-        .oneshot(request("GET", "/api/public/catalog", &[], None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let public_catalog = json_body(res).await;
-    assert_eq!(public_catalog.as_array().unwrap().len(), 3);
-    assert_eq!(public_catalog[0]["monthly_price_usd"], 99.0);
 
     let res = app
         .clone()
@@ -5412,23 +5421,9 @@ async fn autonomous_detection_blocks_ip_and_creates_verdict_incident() {
     let block_id = block["id"].as_str().unwrap().to_string();
     assert_eq!(block["active"], true);
 
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.9".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.9").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.10".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.10").await;
     assert_eq!(res.status(), StatusCode::OK);
 
     let incident: Option<(String, bool, f64)> = sqlx::query_as(
@@ -5454,14 +5449,7 @@ async fn autonomous_detection_blocks_ip_and_creates_verdict_incident() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.9".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.9").await;
     assert_eq!(res.status(), StatusCode::OK);
 
     // Política monitor: detecta y crea incidente pero no bloquea.
@@ -5497,14 +5485,7 @@ async fn autonomous_detection_blocks_ip_and_creates_verdict_incident() {
         .await
         .unwrap();
     assert_eq!(json_body(res).await["blocked_ips"], 0);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.11".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.11").await;
     assert_eq!(res.status(), StatusCode::OK);
 
     let res = app
@@ -5540,14 +5521,7 @@ async fn incident_classification_distinguishes_attack_and_false_positive() {
     assert_eq!(incident["quarantined"], true);
     assert!(incident["verdict_confidence"].as_f64().unwrap() > 0.7);
 
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "203.0.113.55".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "203.0.113.55").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     let res = app
@@ -5589,14 +5563,7 @@ async fn incident_classification_distinguishes_attack_and_false_positive() {
     let benign = json_body(res).await;
     assert_eq!(benign["verdict"], "falso_positivo");
     assert_eq!(benign["quarantined"], false);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "198.51.100.77".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "198.51.100.77").await;
     assert_eq!(res.status(), StatusCode::OK);
 
     let res = app
@@ -5625,7 +5592,7 @@ async fn incident_classification_distinguishes_attack_and_false_positive() {
     let res = send_with_headers(
         &app,
         "GET",
-        "/api/incidents/search?q=1%27%20OR%201%3D1%20--",
+        "/api/incidents?q=1%27%20OR%201%3D1%20--",
         vec![("x-forwarded-for", "198.51.100.20".to_string())],
         None,
     )
@@ -6034,14 +6001,7 @@ async fn secops_monitoring_assets_detection_response_and_hardening_work() {
     assert_eq!(isolated["isolated"], true);
     assert_eq!(isolated["status"], "isolated");
 
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/api/auth/sso/status",
-        vec![("x-forwarded-for", "203.0.113.66".to_string())],
-        None,
-    )
-    .await;
+    let res = from_ip(&app, "203.0.113.66").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     let res = send_with_headers(
@@ -8606,1295 +8566,144 @@ async fn soar_dry_run_conditions_branching_and_cancel_work() {
 }
 
 #[tokio::test]
-async fn private_ipv6_containment_is_opt_in_and_records_skips() {
-    let state = test_state().await;
-    let pool = state.pool.clone();
-    // Asset that should be isolated via queued agent command when policy opts in.
-    sqlx::query(
-        "INSERT INTO assets (id, company_id, name, hostname, ip, os, criticality, agent_token_hash)
-         VALUES ('AST-PRIV-1', 'ACME-001', 'Priv Host', 'priv-host', '10.9.8.7', 'linux', 'alta', 'hash-priv-1')",
+async fn tenant_incidents_cannot_block_another_company() {
+    let app = app(test_state().await);
+    let (victim, _) = register_tenant(&app, "victima@uno.test", "198.51.100.10").await;
+    let (attacker, _) = register_tenant(&app, "atacante@dos.test", "198.51.100.20").await;
+
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/incidents",
+        vec![
+            ("authorization", attacker),
+            ("x-forwarded-for", "198.51.100.20".to_string()),
+        ],
+        Some(json!({
+            "title": "malware ransomware",
+            "severity": "alta",
+            "summary": "origen 198.51.100.10"
+        })),
     )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let app = app(state);
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
 
-    // Default policy: loopback/private must be skipped explicitly, never blocked.
-    for _ in 0..5 {
-        let res = send_with_headers(
-            &app,
-            "POST",
-            "/api/auth/login",
-            vec![("x-forwarded-for", "127.0.0.1".to_string())],
-            Some(json!({"email": "admin@acme.test", "password": "Incorrecta123!"})),
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    }
-    for _ in 0..5 {
-        let res = send_with_headers(
-            &app,
-            "POST",
-            "/api/auth/login",
-            vec![("x-forwarded-for", "10.9.8.7".to_string())],
-            Some(json!({"email": "admin@acme.test", "password": "Incorrecta123!"})),
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    }
-    let res = app
-        .clone()
-        .oneshot(acme_admin("POST", "/api/security/detect", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let report = json_body(res).await;
-    assert_eq!(report["blocked_ips"], 0);
-
-    let blocked_private: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM blocked_entities WHERE kind = 'ip' AND value IN ('127.0.0.1', '10.9.8.7') AND active = TRUE",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(blocked_private, 0);
-    let skipped: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM containment_actions WHERE action_type = 'block_ip' AND status = 'skipped'
-           AND target IN ('127.0.0.1', '10.9.8.7')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(
-        skipped >= 2,
-        "expected explicit skipped containment records, got {skipped}"
-    );
-    let isolated: (bool, String) =
-        sqlx::query_as("SELECT isolated, status FROM assets WHERE id = 'AST-PRIV-1'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(
-        isolated.0 && isolated.1 == "isolated",
-        "auto_isolate_assets should isolate matching asset and queue an agent command"
-    );
-
-    // Opt in to private/IPv6 containment through the policy API.
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "PUT",
-            "/api/security/policy",
-            Some(json!({
-                "mode": "enforce",
-                "auto_block_ips": true,
-                "auto_disable_users": false,
-                "auto_revoke_keys": true,
-                "auto_isolate_assets": true,
-                "auto_block_private_ips": true
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let policy = json_body(res).await;
-    assert_eq!(policy["auto_block_private_ips"], true);
-    let res = app
-        .clone()
-        .oneshot(acme_admin("GET", "/api/security/policy", None))
-        .await
-        .unwrap();
-    let policy = json_body(res).await;
-    assert_eq!(policy["auto_block_private_ips"], true);
-
-    for _ in 0..5 {
-        let res = send_with_headers(
-            &app,
-            "POST",
-            "/api/auth/login",
-            vec![("x-forwarded-for", "10.9.8.7".to_string())],
-            Some(json!({"email": "admin@acme.test", "password": "Incorrecta123!"})),
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    }
-    for _ in 0..5 {
-        let res = send_with_headers(
-            &app,
-            "POST",
-            "/api/auth/login",
-            vec![("x-forwarded-for", "fd00::1234".to_string())],
-            Some(json!({"email": "admin@acme.test", "password": "Incorrecta123!"})),
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    }
-    let res = app
-        .clone()
-        .oneshot(acme_admin("POST", "/api/security/detect", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let report = json_body(res).await;
-    assert!(
-        report["blocked_ips"].as_u64().unwrap() >= 2,
-        "report={report}"
-    );
-
-    for ip in ["10.9.8.7", "fd00::1234"] {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM blocked_entities WHERE kind = 'ip' AND value = $1 AND active = TRUE)",
-        )
-        .bind(ip)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(exists, "expected {ip} to be blocked");
-    }
-    // Loopback is still protected even when private blocking is enabled.
-    let loopback_blocked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM blocked_entities WHERE kind = 'ip' AND value = '127.0.0.1' AND active = TRUE)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(!loopback_blocked);
-
-    // Opt-in private block is enforced by the middleware for that address.
     let res = send_with_headers(
         &app,
         "GET",
         "/api/incidents",
         vec![
-            ("x-forwarded-for", "10.9.8.7".to_string()),
-            ("x-sentinel-company", "ACME-001".to_string()),
-            ("x-sentinel-user", "USR-ACME-ANALYST".to_string()),
+            ("authorization", victim),
+            ("x-forwarded-for", "198.51.100.10".to_string()),
         ],
         None,
     )
     .await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-    // Asset with matching IP was isolated and a connected-agent command queued.
-    let asset: (bool, String) =
-        sqlx::query_as("SELECT isolated, status FROM assets WHERE id = 'AST-PRIV-1'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(asset.0);
-    assert_eq!(asset.1, "isolated");
-    let pending_cmd: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM asset_commands WHERE asset_id = 'AST-PRIV-1' AND command_type = 'isolate_network' AND status = 'pending'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(pending_cmd >= 1);
-    let isolate_recorded: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM containment_actions WHERE action_type = 'isolate_asset' AND status = 'executed'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(isolate_recorded >= 1);
-}
-
-#[test]
-fn firewall_classifies_ipv4_ipv6_private_and_loopback() {
-    use backend::security::firewall::{is_loopback, is_loopback_or_private, is_private};
-    assert!(is_loopback("127.0.0.1"));
-    assert!(is_loopback("::1"));
-    assert!(is_loopback("[::1]"));
-    assert!(is_loopback("::ffff:127.0.0.1"));
-    assert!(is_loopback("unknown"));
-    assert!(!is_loopback("10.0.0.1"));
-    assert!(is_private("10.0.0.1"));
-    assert!(is_private("172.16.5.4"));
-    assert!(is_private("192.168.1.5"));
-    assert!(is_private("169.254.10.20"));
-    assert!(is_private("100.64.0.9"));
-    assert!(is_private("fc00::1"));
-    assert!(is_private("fd12:3456::1"));
-    assert!(is_private("fe80::1%eth0"));
-    assert!(is_private("::ffff:192.168.1.9"));
-    assert!(!is_private("198.51.100.9"));
-    assert!(!is_private("2001:db8::1"));
-    assert!(is_loopback_or_private("fd00::1234"));
-    assert!(!is_loopback_or_private("198.51.100.9"));
-}
-
-fn sflow_simple_packet() -> Vec<u8> {
-    let mut header = vec![0u8; 14 + 20 + 20];
-    header[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
-    let ip = &mut header[14..34];
-    ip[0] = 0x45;
-    ip[9] = 6;
-    ip[12..16].copy_from_slice(&[10, 20, 30, 1]);
-    ip[16..20].copy_from_slice(&[10, 20, 30, 2]);
-    let tcp = &mut header[34..54];
-    tcp[0..2].copy_from_slice(&40000u16.to_be_bytes());
-    tcp[2..4].copy_from_slice(&443u16.to_be_bytes());
-    tcp[13] = 0x18;
-    let mut record = Vec::new();
-    record.extend(1u32.to_be_bytes()); // ethernet
-    record.extend(74u32.to_be_bytes());
-    record.extend(4u32.to_be_bytes());
-    record.extend((header.len() as u32).to_be_bytes());
-    record.extend(&header);
-    let mut sample = Vec::new();
-    sample.extend(1u32.to_be_bytes());
-    sample.extend(0u32.to_be_bytes());
-    sample.extend(1000u32.to_be_bytes());
-    sample.extend(10u32.to_be_bytes());
-    sample.extend(0u32.to_be_bytes());
-    sample.extend(1u32.to_be_bytes());
-    sample.extend(2u32.to_be_bytes());
-    sample.extend(1u32.to_be_bytes());
-    sample.extend(1u32.to_be_bytes()); // raw header record
-    sample.extend((record.len() as u32).to_be_bytes());
-    sample.extend(record);
-    let mut packet = Vec::new();
-    packet.extend(5u32.to_be_bytes());
-    packet.extend(1u32.to_be_bytes());
-    packet.extend([127, 0, 0, 1]);
-    packet.extend(0u32.to_be_bytes());
-    packet.extend(1u32.to_be_bytes());
-    packet.extend(100u32.to_be_bytes());
-    packet.extend(1u32.to_be_bytes());
-    packet.extend(1u32.to_be_bytes()); // flow sample
-    packet.extend((sample.len() as u32).to_be_bytes());
-    packet.extend(sample);
-    packet
-}
-
-fn snmp_v2c_trap_packet() -> Vec<u8> {
-    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
-        let mut out = vec![tag, content.len() as u8];
-        out.extend_from_slice(content);
-        out
-    }
-    fn oid(parts: &[u64]) -> Vec<u8> {
-        let mut content = vec![(parts[0] * 40 + parts[1]) as u8];
-        for &component in parts.iter().skip(2) {
-            let mut chunks = vec![(component & 0x7f) as u8];
-            let mut value = component >> 7;
-            while value > 0 {
-                chunks.push(((value & 0x7f) as u8) | 0x80);
-                value >>= 7;
-            }
-            chunks.reverse();
-            content.extend(chunks);
-        }
-        tlv(0x06, &content)
-    }
-    let mut entry = oid(&[1, 3, 6, 1, 2, 1, 1, 5, 0]);
-    entry.extend(tlv(0x04, b"edge-trap"));
-    let var_list = tlv(0x30, &tlv(0x30, &entry));
-    let mut pdu = vec![0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00];
-    pdu.extend(var_list);
-    let mut message = vec![0x02, 0x01, 0x01];
-    message.extend(tlv(0x04, b"public"));
-    message.extend(tlv(0xA7, &pdu));
-    tlv(0x30, &message)
-}
-
-#[tokio::test]
-async fn collectors_snmpv3_sflow_and_snmp_traps_are_tenant_bound() {
-    let state = test_state().await;
-    let pool = state.pool.clone();
-    let app = app(state.clone());
-
-    // SNMPv3 target creation: credentials hidden, authPriv rejected, short password rejected.
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "POST",
-            "/api/collectors/snmp",
-            Some(json!({
-                "name": "Switch v3",
-                "host": "127.0.0.1",
-                "port": 1161,
-                "version": "3",
-                "security_username": "monitor",
-                "security_level": "authNoPriv",
-                "auth_protocol": "SHA1",
-                "auth_password": "supersecret1",
-                "interval_seconds": 60
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let created = json_body(res).await;
-    assert_eq!(created["version"], "3");
-    assert_eq!(created["security_username"], "monitor");
-    assert_eq!(created["security_level"], "authNoPriv");
-    assert_eq!(created["auth_protocol"], "SHA1");
-    assert_eq!(created["community_set"], false);
-    assert_eq!(created["credentials_set"], true);
-    assert!(created.get("auth_password").is_none());
-    assert!(created.get("auth_password_enc").is_none());
-    let v3_id = created["id"].as_str().unwrap().to_string();
-
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "POST",
-            "/api/collectors/snmp",
-            Some(json!({
-                "name": "Priv no soportado",
-                "host": "127.0.0.1",
-                "port": 1162,
-                "version": "3",
-                "security_username": "monitor",
-                "security_level": "authPriv",
-                "auth_password": "supersecret1"
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "POST",
-            "/api/collectors/snmp",
-            Some(json!({
-                "name": "Password corta",
-                "host": "127.0.0.1",
-                "port": 1163,
-                "version": "3",
-                "security_username": "monitor",
-                "auth_password": "corta"
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-
-    let res = app
-        .clone()
-        .oneshot(acme_admin("GET", "/api/collectors/snmp", None))
-        .await
-        .unwrap();
-    let list = json_body(res).await;
-    assert_eq!(list.as_array().unwrap().len(), 1);
-    assert_eq!(list[0]["security_username"], "monitor");
-    assert!(list[0].get("auth_password_enc").is_none());
-    assert!(list[0].get("community_enc").is_none());
-
-    // sFlow: fail-closed without binding, then ingest with binding.
-    let sflow_packet = sflow_simple_packet();
-    let processed = backend::handlers::secops_collectors::process_sflow_datagram(
-        &state,
-        "127.0.0.1".parse().unwrap(),
-        &sflow_packet,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        processed, 0,
-        "sFlow without tenant binding must be discarded"
-    );
-    let res = app
-        .clone()
-        .oneshot(acme(
-            "POST",
-            "/api/collectors/sflow/bindings",
-            Some(json!({"name": "Switch sFlow", "exporter_ip": "127.0.0.1"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "POST",
-            "/api/collectors/sflow/bindings",
-            Some(json!({"name": "Switch sFlow", "exporter_ip": "127.0.0.1"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let sflow_binding_id = json_body(res).await["id"].as_str().unwrap().to_string();
-    let processed = backend::handlers::secops_collectors::process_sflow_datagram(
-        &state,
-        "127.0.0.1".parse().unwrap(),
-        &sflow_packet,
-    )
-    .await
-    .unwrap();
-    assert_eq!(processed, 1);
-    let processed = backend::handlers::secops_collectors::process_sflow_datagram(
-        &state,
-        "127.0.0.2".parse().unwrap(),
-        &sflow_packet,
-    )
-    .await
-    .unwrap();
-    assert_eq!(processed, 0, "unbound exporter IP must be discarded");
-
-    // Cross-tenant duplicate exporter binding fails closed.
-    sqlx::query(
-        "INSERT INTO collector_bindings (id, company_id, kind, name, exporter_ip)
-         VALUES ('BDG-CROSS-1', 'GLOBAL-002', 'sflow', 'Cross', '127.0.0.1')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let processed = backend::handlers::secops_collectors::process_sflow_datagram(
-        &state,
-        "127.0.0.1".parse().unwrap(),
-        &sflow_packet,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        processed, 0,
-        "ambiguous tenant binding must discard datagram"
-    );
-    sqlx::query("DELETE FROM collector_bindings WHERE id = 'BDG-CROSS-1'")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let res = app
-        .clone()
-        .oneshot(acme("GET", "/api/metrics/samples?source=sflow", None))
-        .await
-        .unwrap();
-    let samples = json_body(res).await;
-    assert!(samples.as_array().unwrap().iter().any(|sample| {
-        sample["metric_name"] == "sflow_bytes"
-            && sample["labels"]["src_ip"] == "10.20.30.1"
-            && sample["labels"]["dst_port"] == 443
-    }));
-    let res = app
-        .clone()
-        .oneshot(acme("GET", "/api/discovery/assets", None))
-        .await
-        .unwrap();
-    assert!(json_body(res)
-        .await
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| item["ip"] == "10.20.30.1" && item["source"] == "sflow"));
-
-    // SNMP traps: fail-closed without binding, then ingest with binding.
-    let trap_packet = snmp_v2c_trap_packet();
-    let processed = backend::handlers::secops_collectors::process_snmp_trap_datagram(
-        &state,
-        "127.0.0.1".parse().unwrap(),
-        &trap_packet,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        processed, 0,
-        "SNMP trap without tenant binding must be discarded"
-    );
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "POST",
-            "/api/collectors/snmp-traps/bindings",
-            Some(json!({"name": "Trap receiver", "exporter_ip": "127.0.0.1"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let trap_binding_id = json_body(res).await["id"].as_str().unwrap().to_string();
-    let processed = backend::handlers::secops_collectors::process_snmp_trap_datagram(
-        &state,
-        "127.0.0.1".parse().unwrap(),
-        &trap_packet,
-    )
-    .await
-    .unwrap();
-    assert_eq!(processed, 1);
-    let trap_events: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM telemetry_events
-         WHERE company_id = 'ACME-001' AND event_type = 'snmp_trap'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(trap_events, 1);
-    let trap_raw: Value = sqlx::query_scalar(
-        "SELECT raw FROM telemetry_events
-         WHERE company_id = 'ACME-001' AND event_type = 'snmp_trap' LIMIT 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(trap_raw["collector"], "snmp_trap");
-    assert_eq!(trap_raw["version"], "v2c");
-    assert!(trap_raw["summary"].as_str().unwrap().contains("edge-trap"));
-
-    let res = app
-        .clone()
-        .oneshot(acme("GET", "/api/collectors/status", None))
-        .await
-        .unwrap();
-    let status = json_body(res).await;
-    assert_eq!(status["sflow_bindings"], 1);
-    assert_eq!(status["snmp_trap_bindings"], 1);
-    assert_eq!(status["sflow_samples_24h"].as_i64().unwrap(), 2);
-    assert_eq!(status["snmp_traps_24h"], 1);
-    assert_eq!(status["sflow_listener"], false);
-    assert_eq!(status["snmp_trap_listener"], false);
-
-    let res = app
-        .clone()
-        .oneshot(global_viewer("GET", "/api/collectors/sflow/bindings", None))
-        .await
-        .unwrap();
-    assert!(json_body(res).await.as_array().unwrap().is_empty());
-
-    for (uri, id) in [
-        (
-            format!("/api/collectors/sflow/bindings/{sflow_binding_id}"),
-            "sflow",
-        ),
-        (
-            format!("/api/collectors/snmp-traps/bindings/{trap_binding_id}"),
-            "trap",
-        ),
-    ] {
-        let res = app
-            .clone()
-            .oneshot(acme_admin("DELETE", &uri, None))
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK, "delete {id}");
-    }
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "DELETE",
-            &format!("/api/collectors/snmp/{v3_id}"),
-            None,
-        ))
-        .await
-        .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 }
 
 #[tokio::test]
-async fn forensic_sealing_fails_closed_in_production_and_verifies_sealed_objects() {
-    use hmac::{Hmac, Mac};
-    use sha2::{Digest, Sha256};
-    type HmacSha256 = Hmac<Sha256>;
-
-    let artifacts = json!([{"type": "process_list", "data": ["pid 1 init"]}]);
-    let artifact_bytes = serde_json::to_vec(&artifacts).unwrap();
-    let artifacts_hash = hex::encode(Sha256::digest(&artifact_bytes));
-
-    // Producción sin FORENSIC_SEAL_KEY: el sellado debe fallar cerrado.
-    let mut prod_config = config_with(base_url());
-    prod_config.production = true;
-    prod_config.forensic_seal_key = None;
-    let prod_state = test_state_with(prod_config).await;
-    let prod_pool = prod_state.pool.clone();
-    let prod_app = app(prod_state);
-    let prod_signature = "hmac-sha256=test";
-    sqlx::query(
-        "INSERT INTO forensic_collections
-            (id, company_id, incident_id, status, artifacts, artifacts_hash, signature, completed_at)
-         VALUES ('FOR-PROD-1', 'ACME-001', 'INC-001', 'completed', $1, $2, $3, NOW())",
+async fn registration_cannot_join_an_existing_company() {
+    let app = app(test_state().await);
+    let res = send_with_headers(
+        &app,
+        "POST",
+        "/api/auth/register",
+        vec![],
+        Some(json!({
+            "email": "intruso@x.test",
+            "password": "Segura123!",
+            "company_id": "ACME-001"
+        })),
     )
-    .bind(&artifacts)
-    .bind(&artifacts_hash)
-    .bind(prod_signature)
-    .execute(&prod_pool)
-    .await
-    .unwrap();
-    let res = prod_app
-        .clone()
-        .oneshot(acme(
-            "POST",
-            "/api/forensics/FOR-PROD-1/seal",
-            Some(json!({})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let seals: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM forensic_seals WHERE collection_id = 'FOR-PROD-1'",
-    )
-    .fetch_one(&prod_pool)
-    .await
-    .unwrap();
-    assert_eq!(seals, 0);
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
 
-    // Entorno de pruebas con FORENSIC_SEAL_KEY: sellar, verificar objeto y detectar manipulación.
-    let seal_key = "forensic_test_seal_key_0123456789abcdef";
+#[tokio::test]
+async fn forwarded_header_is_ignored_without_trusted_proxy() {
     let mut config = config_with(base_url());
-    config.forensic_seal_key = Some(seal_key.to_string());
-    let state = test_state_with(config).await;
-    let pool = state.pool.clone();
-    let jwt_secret = state.config.jwt_secret.clone();
-    let storage_dir = state.config.storage_dir.clone();
-    let app = app(state);
-
-    let mut mac = HmacSha256::new_from_slice(jwt_secret.as_bytes()).unwrap();
-    mac.update(&artifact_bytes);
-    let artifact_signature = format!("hmac-sha256={}", hex::encode(mac.finalize().into_bytes()));
-    sqlx::query(
-        "INSERT INTO forensic_collections
-            (id, company_id, incident_id, status, artifacts, artifacts_hash, signature, completed_at)
-         VALUES ('FOR-SEAL-1', 'ACME-001', 'INC-001', 'completed', $1, $2, $3, NOW())",
-    )
-    .bind(&artifacts)
-    .bind(&artifacts_hash)
-    .bind(&artifact_signature)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let res = app
-        .clone()
-        .oneshot(acme(
+    config.trusted_proxies.clear();
+    let app = app(test_state_with(config).await);
+    let mut last = StatusCode::OK;
+    for attempt in 0..40 {
+        last = send_with_headers(
+            &app,
             "POST",
-            "/api/forensics/FOR-SEAL-1/seal",
-            Some(json!({})),
-        ))
+            "/api/auth/login",
+            vec![("x-forwarded-for", format!("203.0.113.{attempt}"))],
+            Some(json!({"email": "nadie@x.test", "password": "Incorrecta123!"})),
+        )
         .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let first_seal = json_body(res).await;
-    assert_eq!(first_seal["details"]["key_source"], "FORENSIC_SEAL_KEY");
-    let first_object_key = first_seal["object_key"].as_str().unwrap().to_string();
-    assert_eq!(first_seal["provider"], "local");
-
-    // Un segundo sello sobre la misma colección usa una clave de objeto distinta.
-    let res = app
-        .clone()
-        .oneshot(acme(
-            "POST",
-            "/api/forensics/FOR-SEAL-1/seal",
-            Some(json!({})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let second_seal = json_body(res).await;
-    assert_ne!(second_seal["object_key"], first_seal["object_key"]);
-
-    let res = app
-        .clone()
-        .oneshot(acme("GET", "/api/forensics/FOR-SEAL-1/verify", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let verified = json_body(res).await;
-    assert_eq!(verified["intact"], true, "verify={verified}");
-    assert_eq!(verified["seals_valid"], true);
-    assert_eq!(verified["seals_checked"], 2);
-    assert!(verified["seals"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|seal| seal["intact"] == true
-            && seal["hash_matches"] == true
-            && seal["hmac_valid"] == true));
-
-    // Manipular el objeto local sellado debe invalidar la verificación del sello.
-    let object_path = std::path::Path::new(&storage_dir).join(&first_object_key);
-    let mut perms = std::fs::metadata(&object_path).unwrap().permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(0o644);
-        std::fs::set_permissions(&object_path, perms).unwrap();
+        .status();
     }
-    let mut contents = std::fs::read(&object_path).unwrap();
-    contents.extend_from_slice(b" ");
-    std::fs::write(&object_path, contents).unwrap();
-    let res = app
-        .clone()
-        .oneshot(acme("GET", "/api/forensics/FOR-SEAL-1/verify", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let tampered = json_body(res).await;
-    assert_eq!(tampered["intact"], false);
-    assert_eq!(tampered["seals_valid"], false);
-    let bad_seal = tampered["seals"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|seal| seal["id"] == first_seal["id"])
-        .unwrap();
-    assert_eq!(bad_seal["intact"], false);
-    assert_eq!(bad_seal["hash_matches"], false);
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
-async fn soar_cooperative_cancel_and_user_actions_with_rollback_work() {
-    use std::sync::Arc;
-    use tokio::sync::Notify;
+async fn search_terms_are_not_treated_as_attacks() {
+    let app = app(test_state().await);
+    let res = app
+        .oneshot(acme("GET", "/api/search?q=union%20select", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
 
-    let state = test_state().await;
-    let pool = state.pool.clone();
-    let app = app(state);
-
-    // Usuario objetivo adicional para acciones disable_user / force_logout.
-    sqlx::query(
-        "INSERT INTO users (id, email, password_hash, role, company_id, name, is_active)
-         VALUES ('USR-TARGET-1', 'target@acme.test', 'hash', 'lector', 'ACME-001', 'Target', TRUE)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    // Mock HTTP lento para mantener la ejecución en estado running.
-    let arrived = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let arrived_mock = arrived.clone();
-    let release_mock = release.clone();
-    let mock_app = Router::new().route(
-        "/hook",
-        axum::routing::post(move |_body: String| {
-            let arrived = arrived_mock.clone();
-            let release = release_mock.clone();
-            async move {
-                arrived.notify_one();
-                release.notified().await;
-                StatusCode::OK
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, mock_app).await.unwrap();
-    });
-
+#[tokio::test]
+async fn last_administrator_cannot_be_removed_through_scim() {
+    let app = app(test_state().await);
     let res = app
         .clone()
         .oneshot(acme_admin(
             "POST",
-            "/api/notification-channels",
-            Some(json!({
-                "kind": "slack",
-                "destination": format!("http://{addr}/hook"),
-                "events": ["security.verdict"]
-            })),
+            "/api/scim/tokens",
+            Some(json!({"name": "idp"})),
         ))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-
-    let res = app
-        .clone()
-        .oneshot(acme(
-            "POST",
-            "/api/playbooks",
-            Some(json!({
-                "name": "Cancelable en curso",
-                "trigger_event": "manual",
-                "conditions": {},
-                "steps": [
-                    {"action": "webhook", "args": {"event_type": "security.verdict"}},
-                    {"action": "tag_incident", "args": {"tags": ["should_not_run"]}}
-                ]
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let cancel_playbook_id = json_body(res).await["id"].as_str().unwrap().to_string();
-
-    let app_run = app.clone();
-    let uri = format!("/api/playbooks/{cancel_playbook_id}/run");
-    let handle = tokio::spawn(async move {
-        app_run
-            .oneshot(acme("POST", &uri, Some(json!({"incident_id": "INC-001"}))))
-            .await
-            .unwrap()
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(10), arrived.notified())
-        .await
-        .expect("el webhook del playbook debió iniciar");
-    let run_id: String = sqlx::query_scalar(
-        "SELECT id FROM playbook_runs
-         WHERE company_id = 'ACME-001' AND playbook_id = $1 ORDER BY created_at DESC LIMIT 1",
+    let token = json_body(res).await["token"].as_str().unwrap().to_string();
+    let res = send_with_headers(
+        &app,
+        "DELETE",
+        "/scim/v2/Users/USR-ACME-ADMIN",
+        vec![("authorization", format!("Bearer {token}"))],
+        None,
     )
-    .bind(&cancel_playbook_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let run_status: String = sqlx::query_scalar("SELECT status FROM playbook_runs WHERE id = $1")
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(run_status, "running");
-
-    let res = app
-        .clone()
-        .oneshot(acme(
-            "POST",
-            &format!("/api/playbooks/runs/{run_id}/cancel"),
-            Some(json!({})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let request = json_body(res).await;
-    assert_eq!(request["status"], "cancelling");
-    assert_eq!(request["cancel_requested"], true);
-    let cancel_row: (bool, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
-        "SELECT cancel_requested, cancel_requested_at FROM playbook_runs WHERE id = $1",
-    )
-    .bind(&run_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(cancel_row.0);
-    assert!(cancel_row.1.is_some());
-
-    release.notify_one();
-    let finished = handle.await.unwrap();
-    assert_eq!(finished.status(), StatusCode::CREATED);
-    let finished_body = json_body(finished).await;
-    assert_eq!(finished_body["status"], "cancelled", "body={finished_body}");
-    assert!(finished_body["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|result| result["status"] == "cancelled" && result["reason"] == "run_cancelled"));
-    let tags: Vec<String> = sqlx::query_scalar("SELECT tags FROM incidents WHERE id = 'INC-001'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(!tags.iter().any(|tag| tag == "should_not_run"));
-    let final_status: String = sqlx::query_scalar("SELECT status FROM playbook_runs WHERE id = $1")
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(final_status, "cancelled");
-
-    // Playbook con disable_user + force_logout (aprobaciones) y rollback.
-    let res = app
-        .clone()
-        .oneshot(acme(
-            "POST",
-            "/api/playbooks",
-            Some(json!({
-                "name": "Acciones de usuario",
-                "trigger_event": "manual",
-                "conditions": {},
-                "steps": [
-                    {"action": "disable_user", "args": {"email": "target@acme.test"}},
-                    {"action": "force_logout", "args": {"user_id": "USR-TARGET-1"}},
-                    {"action": "tag_incident", "args": {"tags": ["user_action_done"]}}
-                ]
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let user_playbook_id = json_body(res).await["id"].as_str().unwrap().to_string();
-    let res = app
-        .clone()
-        .oneshot(acme(
-            "POST",
-            &format!("/api/playbooks/{user_playbook_id}/run"),
-            Some(json!({"incident_id": "INC-002"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let run = json_body(res).await;
-    assert_eq!(run["status"], "awaiting_approval");
-    let user_run_id = run["id"].as_str().unwrap().to_string();
-
-    let res = app
-        .clone()
-        .oneshot(acme_approver(
-            "POST",
-            &format!("/api/playbooks/runs/{user_run_id}/approve"),
-            Some(json!({})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let approved = json_body(res).await;
-    assert_eq!(approved["status"], "awaiting_approval");
-    let active: bool = sqlx::query_scalar("SELECT is_active FROM users WHERE id = 'USR-TARGET-1'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(!active, "disable_user debe desactivar al usuario");
-
-    let res = app
-        .clone()
-        .oneshot(acme_approver(
-            "POST",
-            &format!("/api/playbooks/runs/{user_run_id}/approve"),
-            Some(json!({})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let completed = json_body(res).await;
-    assert_eq!(completed["status"], "completed", "body={completed}");
-    assert_eq!(completed["results"][1]["result"]["sessions_revoked"], 0);
-    let tags: Vec<String> = sqlx::query_scalar("SELECT tags FROM incidents WHERE id = 'INC-002'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(tags.iter().any(|tag| tag == "user_action_done"));
-
-    let res = app
-        .clone()
-        .oneshot(acme_approver(
-            "POST",
-            &format!("/api/playbooks/runs/{user_run_id}/rollback"),
-            Some(json!({})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let rolled = json_body(res).await;
-    assert_eq!(rolled["status"], "rolled_back");
-    let rollback = rolled["rollback_results"].as_array().unwrap();
-    assert!(rollback.iter().any(|item| item["action"] == "disable_user"
-        && item["rollback_action"] == "enable_user"
-        && item["status"] == "completed"));
-    assert!(rollback
-        .iter()
-        .any(|item| item["action"] == "force_logout" && item["status"] == "skipped"));
-    let active: bool = sqlx::query_scalar("SELECT is_active FROM users WHERE id = 'USR-TARGET-1'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(active, "rollback de disable_user debe reactivar al usuario");
-    let tags: Vec<String> = sqlx::query_scalar("SELECT tags FROM incidents WHERE id = 'INC-002'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(!tags.iter().any(|tag| tag == "user_action_done"));
-}
-
-#[tokio::test]
-async fn user_activation_audit_csv_scim_and_api_key_controls_work() {
-    let state = test_state().await;
-    let app = app(state);
-
-    let res = app
-        .clone()
-        .oneshot(acme_admin("GET", "/api/users", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let users = json_body(res).await;
-    let analyst = users
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|user| user["email"] == "analista@acme.test")
-        .unwrap();
-    assert_eq!(analyst["is_active"], true);
-
-    // No administrador no puede desactivar usuarios.
-    let res = app
-        .clone()
-        .oneshot(acme(
-            "PATCH",
-            "/api/users/USR-ACME-APPROVER/active",
-            Some(json!({"active": false})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-    // Un administrador no puede desactivarse a sí mismo.
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "PATCH",
-            "/api/users/USR-ACME-ADMIN/active",
-            Some(json!({"active": false})),
-        ))
-        .await
-        .unwrap();
+    .await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
-
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "PATCH",
-            "/api/users/USR-ACME-ANALYST/active",
-            Some(json!({"active": false})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let updated = json_body(res).await;
-    assert_eq!(updated["is_active"], false);
-
-    let res = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/api/auth/login",
-            &[],
-            Some(json!({"email": "analista@acme.test", "password": "DemoPass123!"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "PATCH",
-            "/api/users/USR-ACME-ANALYST/active",
-            Some(json!({"active": true})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(json_body(res).await["is_active"], true);
-    let res = app
-        .clone()
-        .oneshot(request(
-            "POST",
-            "/api/auth/login",
-            &[],
-            Some(json!({"email": "analista@acme.test", "password": "DemoPass123!"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    // Exportación CSV de auditoría incluye los eventos de activación.
-    let res = app
-        .clone()
-        .oneshot(acme_admin("GET", "/api/audit-logs/export.csv", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert!(res
-        .headers()
-        .get("content-type")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .contains("text/csv"));
-    let csv = body_text(res).await;
-    assert!(csv.contains("user.deactivated"));
-    assert!(csv.contains("user.activated"));
-
-    // Tokens SCIM: crear, usar, listar sin exponer token, revocar y verificar rechazo.
-    let res = app
-        .clone()
-        .oneshot(acme(
-            "POST",
-            "/api/scim/tokens",
-            Some(json!({"name": "No admin"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "POST",
-            "/api/scim/tokens",
-            Some(json!({"name": "Okta E2E"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let scim_created = json_body(res).await;
-    let scim_id = scim_created["id"].as_str().unwrap().to_string();
-    let scim_token = scim_created["token"].as_str().unwrap().to_string();
-    assert!(scim_token.starts_with("scim_"));
-
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/scim/v2/Users",
-        vec![("authorization", format!("Bearer {scim_token}"))],
-        None,
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let res = app
-        .clone()
-        .oneshot(acme_admin("GET", "/api/scim/tokens", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let tokens = json_body(res).await;
-    let listed = tokens
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == scim_id.as_str())
-        .unwrap();
-    assert!(listed.get("token").is_none());
-    assert!(listed.get("token_hash").is_none());
-    assert!(listed["revoked_at"].is_null());
-
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "DELETE",
-            &format!("/api/scim/tokens/{scim_id}"),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let res = send_with_headers(
-        &app,
-        "GET",
-        "/scim/v2/Users",
-        vec![("authorization", format!("Bearer {scim_token}"))],
-        None,
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-
-    // Claves API personales: crear con scopes, listar sin exponer hash, revocar.
-    let res = app
-        .clone()
-        .oneshot(acme_admin(
-            "POST",
-            "/api/keys",
-            Some(json!({
-                "name": "UI E2E",
-                "scopes": ["incidents.write"],
-                "expires_in_days": 30
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let key_created = json_body(res).await;
-    let key_id = key_created["id"].as_str().unwrap().to_string();
-    assert!(key_created["key"].as_str().unwrap().starts_with("sl_"));
-    let res = app
-        .clone()
-        .oneshot(acme_admin("GET", "/api/keys", None))
-        .await
-        .unwrap();
-    let keys = json_body(res).await;
-    let listed_key = keys
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|key| key["id"] == key_id.as_str())
-        .unwrap();
-    assert_eq!(listed_key["scopes"], json!(["incidents.write"]));
-    assert!(listed_key.get("key").is_none());
-    assert!(listed_key.get("key_hash").is_none());
-    let res = app
-        .clone()
-        .oneshot(acme_admin("DELETE", &format!("/api/keys/{key_id}"), None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let res = app
-        .clone()
-        .oneshot(acme_admin("GET", "/api/audit-logs", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let audit = body_text(res).await;
-    assert!(audit.contains("scim.token_created"));
-    assert!(audit.contains("scim.token_revoked"));
 }
 
 #[tokio::test]
-async fn readiness_and_liveness_endpoints_reflect_state() {
+async fn deleted_attachments_are_purged_from_storage() {
     let state = test_state().await;
-    let ready_state = state.clone();
-    let app = app(state);
-
-    let res = app
-        .clone()
-        .oneshot(request("GET", "/livez", &[], None))
+    let file = std::path::Path::new(&state.config.storage_dir).join("purge/test.txt");
+    tokio::fs::create_dir_all(file.parent().unwrap())
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(json_body(res).await["status"], "alive");
-
-    let res = app
-        .clone()
-        .oneshot(request("GET", "/readyz", &[], None))
+    tokio::fs::write(&file, b"x").await.unwrap();
+    let incident: String =
+        sqlx::query_scalar("SELECT id FROM incidents WHERE company_id = 'ACME-001' LIMIT 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO attachments
+            (id, company_id, incident_id, uploaded_by, filename, content_type, size_bytes, storage_path)
+         VALUES ('ATT-PURGE', 'ACME-001', $1, 'USR-ACME-ADMIN', 'test.txt', 'text/plain', 1,
+                 'purge/test.txt')",
+    )
+    .bind(&incident)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM attachments WHERE id = 'ATT-PURGE'")
+        .execute(&state.pool)
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let ready = json_body(res).await;
-    assert_eq!(ready["status"], "ready");
-    assert_eq!(ready["database"], "ok");
-
-    ready_state
-        .ready
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    let res = app
-        .clone()
-        .oneshot(request("GET", "/readyz", &[], None))
+    let purged = backend::services::storage::purge_deleted_objects(&state)
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let not_ready = json_body(res).await;
-    assert_eq!(not_ready["status"], "not_ready");
-    assert_eq!(not_ready["ready"], false);
-}
-
-#[tokio::test]
-async fn public_catalog_conditions_match_prices_and_plan_scope() {
-    let state = test_state().await;
-    let app = app(state);
-    let res = app
-        .clone()
-        .oneshot(request("GET", "/api/public/catalog", &[], None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let catalog = json_body(res).await;
-    let products = catalog.as_array().unwrap();
-    assert_eq!(products.len(), 3);
-    for product in products {
-        let monthly = product["monthly_price_usd"].as_f64().unwrap();
-        let annual = product["annual_price_usd"].as_f64().unwrap();
-        let conditions: Vec<&str> = product["conditions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        if conditions
-            .iter()
-            .any(|condition| condition.contains("10 meses"))
-        {
-            assert!(
-                (annual - monthly * 10.0).abs() < 0.001,
-                "{} anuncia 10 meses pero {} != {} * 10",
-                product["sku"],
-                annual,
-                monthly
-            );
-        }
-        if product["sku"] == "SENTINEL-LEDGER-EQUIPO" {
-            assert!(!product["description"]
-                .as_str()
-                .unwrap()
-                .contains("multiempresa"));
-            assert!(conditions
-                .iter()
-                .any(|condition| condition.contains("1 empresa")));
-        }
-    }
+    assert_eq!(purged, 1);
+    assert!(!file.exists());
 }

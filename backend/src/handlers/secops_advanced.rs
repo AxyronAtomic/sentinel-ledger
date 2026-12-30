@@ -62,27 +62,6 @@ pub(crate) fn canonical_json(value: &Value) -> String {
     }
 }
 
-fn forensic_seal_key(config: &crate::config::Config) -> AppResult<(&str, &'static str)> {
-    if let Some(key) = config
-        .forensic_seal_key
-        .as_deref()
-        .filter(|key| !key.trim().is_empty())
-    {
-        if config.production && key.len() < 32 {
-            return Err(AppError::service_unavailable(
-                "FORENSIC_SEAL_KEY debe tener al menos 32 caracteres en producción",
-            ));
-        }
-        return Ok((key, "FORENSIC_SEAL_KEY"));
-    }
-    if config.production {
-        return Err(AppError::service_unavailable(
-            "FORENSIC_SEAL_KEY es obligatorio en producción para sellar evidencia forense",
-        ));
-    }
-    Ok((config.jwt_secret.as_str(), "JWT_SECRET"))
-}
-
 fn custody_entry_hash(
     prev_hash: &str,
     id: &str,
@@ -322,9 +301,7 @@ pub(crate) async fn insert_metric_sample(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
 // Cadena de custodia forense
-// ---------------------------------------------------------------------------
 
 pub async fn list_forensics(
     State(state): State<AppState>,
@@ -599,7 +576,11 @@ pub async fn seal_forensics(
         .find(|hash| !hash.is_empty())
         .unwrap_or_default();
     let now = Utc::now();
-    let (seal_key, key_source) = forensic_seal_key(&state.config)?;
+    let seal_key = state
+        .config
+        .forensic_seal_key
+        .as_deref()
+        .unwrap_or(&state.config.jwt_secret);
     let provider = if state.config.s3.is_some() {
         "s3-worm"
     } else {
@@ -609,10 +590,9 @@ pub async fn seal_forensics(
     let retention_until = (now + chrono::Duration::days(state.config.forensic_worm_retention_days))
         .format("%Y-%m-%dT%H:%M:%SZ")
         .to_string();
-    let seal_id = short_id("SEAL");
     let object_key = format!(
-        "forensics/{}/{}/{}/manifest.json",
-        tenant.company_id, collection_id, seal_id
+        "forensics/{}/{}/manifest.json",
+        tenant.company_id, collection_id
     );
     let manifest_payload = json!({
         "kind": "sentinel-forensic-seal-v1",
@@ -644,6 +624,12 @@ pub async fn seal_forensics(
     )
     .await?;
     let object_uri = worm_uri.unwrap_or_else(|| format!("local:{object_key}"));
+    let seal_id = short_id("SEAL");
+    let key_source = if state.config.forensic_seal_key.is_some() {
+        "FORENSIC_SEAL_KEY"
+    } else {
+        "JWT_SECRET"
+    };
     let details = json!({
         "artifacts_hash": hash,
         "custody_root": custody_root,
@@ -775,99 +761,14 @@ pub async fn verify_forensics(
     let computed_signature = sign_evidence(&state.config.jwt_secret, &bytes);
     let hash_matches = stored_hash.as_deref() == Some(computed_hash.as_str());
     let signature_valid = stored_signature.as_deref() == Some(computed_signature.as_str());
-    let seal_rows: Vec<(String, String, Option<String>, String, String, Value)> = sqlx::query_as(
-        "SELECT id, provider, object_key, seal_hash, hmac, details
-         FROM forensic_seals WHERE collection_id = $1 AND company_id = $2
-         ORDER BY created_at ASC",
-    )
-    .bind(&collection_id)
-    .bind(&tenant.company_id)
-    .fetch_all(&state.pool)
-    .await?;
-    let mut seals_report = Vec::new();
-    let mut seals_valid = true;
-    for (seal_id, provider, object_key, seal_hash, stored_hmac, details) in seal_rows {
-        let key_source = details
-            .get("key_source")
-            .and_then(Value::as_str)
-            .unwrap_or("FORENSIC_SEAL_KEY");
-        let key_result: Result<&str, String> = if key_source == "JWT_SECRET" {
-            if state.config.production {
-                Err("sello usa JWT_SECRET pero el entorno es producción".to_string())
-            } else {
-                Ok(state.config.jwt_secret.as_str())
-            }
-        } else {
-            match state.config.forensic_seal_key.as_deref() {
-                Some(key) if !key.trim().is_empty() => Ok(key),
-                _ => Err("FORENSIC_SEAL_KEY no disponible para verificar el sello".to_string()),
-            }
-        };
-        let object_result = match object_key.as_deref() {
-            Some(key) if !key.is_empty() => crate::services::storage::get_object(&state, key)
-                .await
-                .map_err(|err| err.to_string()),
-            _ => Err("sello sin object_key".to_string()),
-        };
-        let report = match object_result {
-            Ok(object_bytes) => {
-                let computed_seal_hash = sha256_hex(&object_bytes);
-                let seal_hash_matches = computed_seal_hash == seal_hash;
-                let hmac_valid = match key_result {
-                    Ok(key) => stored_hmac == sign_evidence(key, &object_bytes),
-                    Err(_) => false,
-                };
-                let manifest_matches = serde_json::from_slice::<Value>(&object_bytes)
-                    .map(|manifest| {
-                        manifest
-                            .get("collection_id")
-                            .and_then(Value::as_str)
-                            .map(|v| v == collection_id)
-                            .unwrap_or(false)
-                            && manifest
-                                .get("company_id")
-                                .and_then(Value::as_str)
-                                .map(|v| v == tenant.company_id)
-                                .unwrap_or(false)
-                            && manifest
-                                .get("artifacts_hash")
-                                .and_then(Value::as_str)
-                                .map(|v| stored_hash.as_deref() == Some(v))
-                                .unwrap_or(false)
-                    })
-                    .unwrap_or(false);
-                let seal_intact = seal_hash_matches && hmac_valid && manifest_matches;
-                if !seal_intact {
-                    seals_valid = false;
-                }
-                json!({
-                    "id": seal_id, "provider": provider, "object_present": true,
-                    "intact": seal_intact, "hash_matches": seal_hash_matches,
-                    "hmac_valid": hmac_valid, "manifest_matches": manifest_matches,
-                    "seal_hash": seal_hash, "computed_hash": computed_seal_hash
-                })
-            }
-            Err(error) => {
-                seals_valid = false;
-                json!({
-                    "id": seal_id, "provider": provider, "object_present": false,
-                    "intact": false, "error": error
-                })
-            }
-        };
-        seals_report.push(report);
-    }
-    let intact = status == "completed" && hash_matches && signature_valid && seals_valid;
+    let intact = status == "completed" && hash_matches && signature_valid;
     let _ = record_custody_event(
         &state.pool,
         &collection_id,
         &tenant.company_id,
         "verified",
         Some(&tenant.user_id),
-        json!({
-            "intact": intact, "hash_matches": hash_matches,
-            "signature_valid": signature_valid, "seals_valid": seals_valid
-        }),
+        json!({"intact": intact, "hash_matches": hash_matches, "signature_valid": signature_valid}),
     )
     .await;
     Ok(Json(json!({
@@ -876,9 +777,6 @@ pub async fn verify_forensics(
         "intact": intact,
         "hash_matches": hash_matches,
         "signature_valid": signature_valid,
-        "seals_valid": seals_valid,
-        "seals_checked": seals_report.len(),
-        "seals": seals_report,
         "stored_hash": stored_hash,
         "computed_hash": computed_hash,
         "stored_signature": stored_signature,
@@ -975,9 +873,7 @@ pub async fn forensic_manifest(
     })))
 }
 
-// ---------------------------------------------------------------------------
 // Hunting programado
-// ---------------------------------------------------------------------------
 
 pub(crate) fn normalize_hunt_frequency(value: Option<&str>) -> AppResult<Option<String>> {
     match value.map(|v| v.trim().to_lowercase()) {
@@ -1182,9 +1078,7 @@ pub async fn run_due_hunts(state: &AppState) -> AppResult<Value> {
     Ok(json!({"processed": processed, "with_results": matches}))
 }
 
-// ---------------------------------------------------------------------------
 // Feeds de inteligencia de amenazas (STIX/TAXII JSON, MISP y CSV)
-// ---------------------------------------------------------------------------
 
 struct ParsedIndicator {
     kind: String,
@@ -1473,73 +1367,8 @@ async fn upsert_feed_indicators(
 }
 
 fn validate_feed_url(url: &str, production: bool) -> AppResult<String> {
-    let trimmed = url.trim();
-    let parsed =
-        reqwest::Url::parse(trimmed).map_err(|_| AppError::bad_request("URL de feed inválida"))?;
-    if parsed.scheme() != "https" && !(!production && parsed.scheme() == "http") {
-        return Err(AppError::bad_request(
-            "la URL del feed debe usar https (http solo fuera de producción)",
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::bad_request("URL sin host"))?;
-    if production && crate::security::firewall::is_loopback_or_private(host) {
-        return Err(AppError::bad_request(
-            "no se permiten feeds en hosts privados en producción",
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn blocked_feed_addr(addr: std::net::IpAddr) -> bool {
-    match addr {
-        std::net::IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || crate::security::firewall::is_loopback_or_private(&v4.to_string())
-        }
-        std::net::IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || crate::security::firewall::is_loopback_or_private(&v6.to_string())
-        }
-    }
-}
-
-async fn ensure_feed_target_allowed(url: &str, production: bool) -> AppResult<()> {
-    if !production {
-        return Ok(());
-    }
-    let parsed =
-        reqwest::Url::parse(url).map_err(|_| AppError::bad_request("URL de feed inválida"))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::bad_request("URL sin host"))?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| AppError::bad_request("no se pudo resolver el host del feed"))?;
-    let mut resolved = false;
-    for addr in addrs {
-        resolved = true;
-        if blocked_feed_addr(addr.ip()) {
-            return Err(AppError::bad_request(
-                "el feed resuelve a una IP privada o loopback",
-            ));
-        }
-    }
-    if !resolved {
-        return Err(AppError::bad_request(
-            "el host del feed no resolvió direcciones",
-        ));
-    }
-    Ok(())
+    crate::security::outbound_url::validate(url, production)?;
+    Ok(url.trim().to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1679,16 +1508,14 @@ async fn ingest_feed(state: &AppState, company_id: &str, feed_id: &str) -> AppRe
         return Err(AppError::not_found("feed no encontrado"));
     };
     let result: AppResult<Vec<ParsedIndicator>> = async {
-        ensure_feed_target_allowed(&url, state.config.production).await?;
-        let client = reqwest::Client::builder()
+        validate_feed_url(&url, state.config.production)?;
+        let response = state
+            .external_http
+            .get(&url)
             .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|err| AppError::bad_request(format!("cliente HTTP inválido: {err}")))?;
-        let response =
-            client.get(&url).send().await.map_err(|err| {
-                AppError::bad_request(format!("no se pudo descargar feed: {err}"))
-            })?;
+            .send()
+            .await
+            .map_err(|err| AppError::bad_request(format!("no se pudo descargar feed: {err}")))?;
         if !response.status().is_success() {
             return Err(AppError::bad_request(format!(
                 "feed respondió con estado {}",
@@ -1782,9 +1609,7 @@ pub async fn run_intel_feeds(state: &AppState) -> AppResult<Value> {
     Ok(json!({"processed": ok + failed, "ok": ok, "failed": failed}))
 }
 
-// ---------------------------------------------------------------------------
 // Descubrimiento de activos y métricas SNMP/NetFlow/syslog
-// ---------------------------------------------------------------------------
 
 pub async fn create_discovered_asset(
     State(state): State<AppState>,
@@ -2056,9 +1881,7 @@ pub async fn list_metrics(
     ))
 }
 
-// ---------------------------------------------------------------------------
 // Remediación de hardening
-// ---------------------------------------------------------------------------
 
 fn valid_command(command_type: &str) -> bool {
     matches!(
@@ -2216,9 +2039,7 @@ pub async fn remediate_hardening(
     Ok((StatusCode::CREATED, Json(json!({"commands": commands}))))
 }
 
-// ---------------------------------------------------------------------------
 // Importación de reglas Sigma (condiciones booleanas y correlación)
-// ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
 struct SigmaImportBody {
@@ -2402,9 +2223,7 @@ pub async fn import_sigma_rules(
     ))
 }
 
-// ---------------------------------------------------------------------------
 // UEBA: anomalías de comportamiento sobre telemetría
-// ---------------------------------------------------------------------------
 
 async fn ueba_company_settings(pool: &PgPool, company_id: &str) -> AppResult<(f64, i32)> {
     let row: Option<(f64, i32)> = sqlx::query_as(
@@ -2896,9 +2715,7 @@ pub async fn run_ueba_analysis(state: &AppState) -> AppResult<Value> {
     Ok(json!({"companies": analyzed, "incidents": incidents}))
 }
 
-// ---------------------------------------------------------------------------
 // Playbooks SOAR con aprobaciones humanas
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 struct IncidentCtx {
@@ -2949,9 +2766,6 @@ fn validate_playbook_steps(steps: &[Value]) -> AppResult<()> {
         "command",
         "kill_process",
         "tag_incident",
-        "disable_user",
-        "enable_user",
-        "force_logout",
         "webhook",
         "notify",
     ];
@@ -3361,14 +3175,7 @@ fn step_requires_approval(step: &Value) -> bool {
     }
     matches!(
         step_action(step),
-        "block_ip"
-            | "isolate_asset"
-            | "restore_network"
-            | "command"
-            | "kill_process"
-            | "disable_user"
-            | "enable_user"
-            | "force_logout"
+        "block_ip" | "isolate_asset" | "restore_network" | "command" | "kill_process"
     )
 }
 
@@ -3395,47 +3202,6 @@ fn step_retries(step: &Value) -> usize {
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .min(5) as usize
-}
-
-async fn resolve_company_user(
-    state: &AppState,
-    company_id: &str,
-    args: &Value,
-) -> AppResult<(String, String, bool, String)> {
-    let user_id = args
-        .get("user_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let email = args
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if user_id.is_none() && email.is_none() {
-        return Err(AppError::bad_request(
-            "la acción requiere args.user_id o args.email",
-        ));
-    }
-    let row: Option<(String, String, bool, String)> = if let Some(user_id) = user_id {
-        sqlx::query_as(
-            "SELECT id, email, is_active, role FROM users WHERE id = $1 AND company_id = $2",
-        )
-        .bind(user_id)
-        .bind(company_id)
-        .fetch_optional(&state.pool)
-        .await?
-    } else {
-        sqlx::query_as(
-            "SELECT id, email, is_active, role FROM users
-             WHERE lower(email) = lower($1) AND company_id = $2",
-        )
-        .bind(email.unwrap_or(""))
-        .bind(company_id)
-        .fetch_optional(&state.pool)
-        .await?
-    };
-    row.ok_or_else(|| AppError::not_found("usuario no encontrado"))
 }
 
 async fn execute_playbook_step_with_retries(
@@ -3618,104 +3384,6 @@ async fn execute_playbook_step(
                 json!({"asset_id": asset_id, "command_id": command_id, "command_type": command_type}),
             )
         }
-        "disable_user" | "enable_user" => {
-            let (user_id, email, is_active, role) =
-                resolve_company_user(state, company_id, &args).await?;
-            let enable = action == "enable_user";
-            if enable {
-                sqlx::query("UPDATE users SET is_active = TRUE WHERE id = $1 AND company_id = $2")
-                    .bind(&user_id)
-                    .bind(company_id)
-                    .execute(&state.pool)
-                    .await?;
-                if let Some(incident_id) = incident_id {
-                    record_action(
-                        &state.pool,
-                        company_id,
-                        incident_id,
-                        "enable_user",
-                        &email,
-                        "executed",
-                        json!({"via": "playbook", "user_id": user_id}),
-                    )
-                    .await;
-                }
-                Ok(json!({"user_id": user_id, "email": email, "enabled": true}))
-            } else {
-                if !is_active {
-                    return Ok(
-                        json!({"user_id": user_id, "email": email, "disabled": true, "already_disabled": true}),
-                    );
-                }
-                if role == "administrador" {
-                    let active_admins: i64 = sqlx::query_scalar(
-                        "SELECT COUNT(*) FROM users
-                         WHERE company_id = $1 AND role = 'administrador' AND is_active = TRUE",
-                    )
-                    .bind(company_id)
-                    .fetch_one(&state.pool)
-                    .await?;
-                    if active_admins <= 1 {
-                        return Err(AppError::conflict(
-                            "no se puede desactivar al último administrador activo",
-                        ));
-                    }
-                }
-                sqlx::query("UPDATE users SET is_active = FALSE WHERE id = $1 AND company_id = $2")
-                    .bind(&user_id)
-                    .bind(company_id)
-                    .execute(&state.pool)
-                    .await?;
-                let revoked = sqlx::query(
-                    "UPDATE refresh_tokens SET revoked_at = NOW()
-                     WHERE user_id = $1 AND revoked_at IS NULL",
-                )
-                .bind(&user_id)
-                .execute(&state.pool)
-                .await?
-                .rows_affected();
-                if let Some(incident_id) = incident_id {
-                    record_action(
-                        &state.pool,
-                        company_id,
-                        incident_id,
-                        "disable_user",
-                        &email,
-                        "executed",
-                        json!({"via": "playbook", "user_id": user_id, "sessions_revoked": revoked}),
-                    )
-                    .await;
-                }
-                Ok(
-                    json!({"user_id": user_id, "email": email, "disabled": true, "sessions_revoked": revoked}),
-                )
-            }
-        }
-        "force_logout" => {
-            let (user_id, email, _is_active, _role) =
-                resolve_company_user(state, company_id, &args).await?;
-            let revoked = sqlx::query(
-                "UPDATE refresh_tokens SET revoked_at = NOW()
-                 WHERE user_id = $1 AND revoked_at IS NULL",
-            )
-            .bind(&user_id)
-            .execute(&state.pool)
-            .await?
-            .rows_affected();
-            if let Some(incident_id) = incident_id {
-                record_action(
-                    &state.pool,
-                    company_id,
-                    incident_id,
-                    "force_logout",
-                    &email,
-                    "executed",
-                    json!({"via": "playbook", "user_id": user_id, "sessions_revoked": revoked}),
-                )
-                .await;
-            }
-            Ok(json!({"user_id": user_id, "email": email, "sessions_revoked": revoked}))
-        }
         "tag_incident" => {
             let incident_id = incident_id
                 .ok_or_else(|| AppError::bad_request("tag_incident requiere incidente"))?;
@@ -3752,16 +3420,6 @@ async fn execute_playbook_step(
     }
 }
 
-async fn playbook_cancel_requested(pool: &PgPool, run_id: &str) -> bool {
-    sqlx::query_scalar::<_, bool>("SELECT cancel_requested FROM playbook_runs WHERE id = $1")
-        .bind(run_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-}
-
 async fn run_playbook_instance(
     state: &AppState,
     company_id: &str,
@@ -3786,17 +3444,8 @@ async fn run_playbook_instance(
     .await?;
     let mut results: Vec<Value> = Vec::new();
     let mut awaiting = false;
-    let mut cancelled = false;
     for (index, step) in steps.iter().enumerate() {
         let action = step_action(step);
-        if playbook_cancel_requested(&state.pool, &run_id).await {
-            results.push(json!({
-                "index": index, "action": action, "status": "cancelled",
-                "reason": "run_cancelled"
-            }));
-            cancelled = true;
-            break;
-        }
         if !step_when_matches(step.get("when"), incident.as_ref(), &results) {
             results.push(json!({
                 "index": index, "action": action, "status": "skipped",
@@ -3811,44 +3460,16 @@ async fn run_playbook_instance(
                 "retries": step_retries(step)
             }));
             awaiting = true;
-            if playbook_cancel_requested(&state.pool, &run_id).await {
-                results[index]["status"] = json!("cancelled");
-                results[index]["reason"] = json!("run_cancelled");
-                awaiting = false;
-                cancelled = true;
-            }
             break;
         }
         let (outcome, attempts) =
             execute_playbook_step_with_retries(state, company_id, incident_id, step).await;
         results.push(step_result_value(index, action, outcome, attempts));
-        if playbook_cancel_requested(&state.pool, &run_id).await {
-            cancelled = true;
-            if let Some(next_step) = steps.get(index + 1) {
-                results.push(json!({
-                    "index": index + 1, "action": step_action(next_step),
-                    "status": "cancelled", "reason": "run_cancelled"
-                }));
-            }
-            break;
-        }
-    }
-    if awaiting && playbook_cancel_requested(&state.pool, &run_id).await {
-        for result in results.iter_mut() {
-            if result.get("status").and_then(Value::as_str) == Some("pending_approval") {
-                result["status"] = json!("cancelled");
-                result["reason"] = json!("run_cancelled");
-            }
-        }
-        awaiting = false;
-        cancelled = true;
     }
     let has_failed = results
         .iter()
         .any(|result| result.get("status").and_then(Value::as_str) == Some("failed"));
-    let status = if cancelled {
-        "cancelled"
-    } else if awaiting {
+    let status = if awaiting {
         "awaiting_approval"
     } else if has_failed {
         "failed"
@@ -4200,37 +3821,6 @@ pub async fn approve_playbook_run(
     let args = pending.get("args").cloned().unwrap_or_else(|| json!({}));
     let retries = pending.get("retries").and_then(Value::as_u64).unwrap_or(0);
     let pending_step = json!({"action": action, "args": args, "retries": retries});
-
-    if playbook_cancel_requested(&state.pool, &run_id).await {
-        results[position]["status"] = json!("cancelled");
-        results[position]["reason"] = json!("run_cancelled");
-        let results_value = Value::Array(results);
-        sqlx::query(
-            "UPDATE playbook_runs
-             SET status = 'cancelled', results = $1, completed_at = NOW()
-             WHERE id = $2 AND company_id = $3",
-        )
-        .bind(&results_value)
-        .bind(&run_id)
-        .bind(&tenant.company_id)
-        .execute(&state.pool)
-        .await?;
-        crate::audit::record(
-            &state.pool,
-            &tenant.company_id,
-            Some(&tenant.user_id),
-            "playbook.run_cancelled",
-            "playbook_run",
-            &run_id,
-            json!({"cancelled_steps": 1, "before_step": index}),
-        )
-        .await;
-        return Ok(Json(json!({
-            "id": run_id, "playbook_id": playbook_id, "incident_id": incident_id,
-            "status": "cancelled", "results": results_value
-        })));
-    }
-
     let (outcome, attempts) = execute_playbook_step_with_retries(
         &state,
         &tenant.company_id,
@@ -4240,8 +3830,11 @@ pub async fn approve_playbook_run(
     .await;
     results[position] = step_result_value(index, &action, outcome, attempts);
     let mut awaiting = false;
-    let mut cancelled = playbook_cancel_requested(&state.pool, &run_id).await;
     if let Some(playbook_id) = playbook_id.as_deref() {
+        let incident_ctx = match incident_id.as_deref() {
+            Some(id) => load_incident_ctx(&state.pool, &tenant.company_id, id).await?,
+            None => None,
+        };
         let steps: Vec<Value> = sqlx::query_scalar::<_, Value>(
             "SELECT steps FROM playbooks WHERE id = $1 AND company_id = $2",
         )
@@ -4251,85 +3844,44 @@ pub async fn approve_playbook_run(
         .await?
         .and_then(|value| value.as_array().cloned())
         .unwrap_or_default();
-        if cancelled {
-            if let Some(next_step) = steps.get(index + 1) {
+        for (step_index, step) in steps.iter().enumerate().skip(index + 1) {
+            let step_action_name = step_action(step);
+            if !step_when_matches(step.get("when"), incident_ctx.as_ref(), &results) {
                 results.push(json!({
-                    "index": index + 1, "action": step_action(next_step),
-                    "status": "cancelled", "reason": "run_cancelled"
+                    "index": step_index, "action": step_action_name,
+                    "status": "skipped", "reason": "when_not_met"
                 }));
+                continue;
             }
-        } else {
-            let incident_ctx = match incident_id.as_deref() {
-                Some(id) => load_incident_ctx(&state.pool, &tenant.company_id, id).await?,
-                None => None,
-            };
-            for (step_index, step) in steps.iter().enumerate().skip(index + 1) {
-                let step_action_name = step_action(step);
-                if playbook_cancel_requested(&state.pool, &run_id).await {
-                    results.push(json!({
-                        "index": step_index, "action": step_action_name,
-                        "status": "cancelled", "reason": "run_cancelled"
-                    }));
-                    cancelled = true;
-                    break;
-                }
-                if !step_when_matches(step.get("when"), incident_ctx.as_ref(), &results) {
-                    results.push(json!({
-                        "index": step_index, "action": step_action_name,
-                        "status": "skipped", "reason": "when_not_met"
-                    }));
-                    continue;
-                }
-                if step_requires_approval(step) {
-                    results.push(json!({
-                        "index": step_index, "action": step_action_name,
-                        "status": "pending_approval",
-                        "args": step.get("args").cloned().unwrap_or_else(|| json!({})),
-                        "retries": step_retries(step)
-                    }));
-                    awaiting = true;
-                    if playbook_cancel_requested(&state.pool, &run_id).await {
-                        if let Some(last) = results.last_mut() {
-                            last["status"] = json!("cancelled");
-                            last["reason"] = json!("run_cancelled");
-                        }
-                        awaiting = false;
-                        cancelled = true;
-                    }
-                    break;
-                }
-                let (outcome, attempts) = execute_playbook_step_with_retries(
-                    &state,
-                    &tenant.company_id,
-                    incident_id.as_deref(),
-                    step,
-                )
-                .await;
-                results.push(step_result_value(
-                    step_index,
-                    step_action_name,
-                    outcome,
-                    attempts,
-                ));
-                if playbook_cancel_requested(&state.pool, &run_id).await {
-                    cancelled = true;
-                    if let Some(next_step) = steps.get(step_index + 1) {
-                        results.push(json!({
-                            "index": step_index + 1, "action": step_action(next_step),
-                            "status": "cancelled", "reason": "run_cancelled"
-                        }));
-                    }
-                    break;
-                }
+            if step_requires_approval(step) {
+                results.push(json!({
+                    "index": step_index, "action": step_action_name,
+                    "status": "pending_approval",
+                    "args": step.get("args").cloned().unwrap_or_else(|| json!({})),
+                    "retries": step_retries(step)
+                }));
+                awaiting = true;
+                break;
             }
+            let (outcome, attempts) = execute_playbook_step_with_retries(
+                &state,
+                &tenant.company_id,
+                incident_id.as_deref(),
+                step,
+            )
+            .await;
+            results.push(step_result_value(
+                step_index,
+                step_action_name,
+                outcome,
+                attempts,
+            ));
         }
     }
     let has_failed = results
         .iter()
         .any(|result| result.get("status").and_then(Value::as_str) == Some("failed"));
-    let new_status = if cancelled {
-        "cancelled"
-    } else if awaiting {
+    let new_status = if awaiting {
         "awaiting_approval"
     } else if has_failed {
         "failed"
@@ -4353,11 +3905,7 @@ pub async fn approve_playbook_run(
         &state.pool,
         &tenant.company_id,
         Some(&tenant.user_id),
-        if cancelled {
-            "playbook.run_cancelled"
-        } else {
-            "playbook.run_approved"
-        },
+        "playbook.run_approved",
         "playbook_run",
         &run_id,
         json!({"status": new_status, "step_index": index, "action": action}),
@@ -4392,38 +3940,10 @@ pub async fn cancel_playbook_run(
         tx.rollback().await?;
         return Err(AppError::not_found("ejecución de playbook no encontrada"));
     };
-    if matches!(status.as_str(), "running" | "approving") {
-        sqlx::query(
-            "UPDATE playbook_runs
-             SET cancel_requested = TRUE, cancel_requested_at = NOW(), cancel_requested_by = $3
-             WHERE id = $1 AND company_id = $2",
-        )
-        .bind(&run_id)
-        .bind(&tenant.company_id)
-        .bind(&tenant.user_id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        crate::audit::record(
-            &state.pool,
-            &tenant.company_id,
-            Some(&tenant.user_id),
-            "playbook.run_cancel_requested",
-            "playbook_run",
-            &run_id,
-            json!({"previous_status": status}),
-        )
-        .await;
-        return Ok(Json(json!({
-            "id": run_id, "playbook_id": playbook_id, "incident_id": incident_id,
-            "status": "cancelling", "previous_status": status,
-            "cancel_requested": true, "results": results_value
-        })));
-    }
     if status != "awaiting_approval" {
         tx.rollback().await?;
         return Err(AppError::bad_request(
-            "solo se pueden cancelar ejecuciones en curso o pendientes de aprobación",
+            "solo se pueden cancelar ejecuciones pendientes de aprobación",
         ));
     }
     let mut results = results_value.as_array().cloned().unwrap_or_default();
@@ -4438,14 +3958,12 @@ pub async fn cancel_playbook_run(
     let results_value = Value::Array(results);
     sqlx::query(
         "UPDATE playbook_runs
-         SET status = 'cancelled', results = $1, completed_at = NOW(),
-             cancel_requested = TRUE, cancel_requested_at = NOW(), cancel_requested_by = $4
+         SET status = 'cancelled', results = $1, completed_at = NOW()
          WHERE id = $2 AND company_id = $3",
     )
     .bind(&results_value)
     .bind(&run_id)
     .bind(&tenant.company_id)
-    .bind(&tenant.user_id)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -4461,7 +3979,7 @@ pub async fn cancel_playbook_run(
     .await;
     Ok(Json(json!({
         "id": run_id, "playbook_id": playbook_id, "incident_id": incident_id,
-        "status": "cancelled", "cancel_requested": true, "results": results_value
+        "status": "cancelled", "results": results_value
     })))
 }
 
@@ -4537,7 +4055,7 @@ pub async fn rollback_playbook_run(
         "UPDATE playbook_runs
          SET status = 'rolling_back'
          WHERE id = $1 AND company_id = $2
-           AND status IN ('completed', 'failed', 'rejected', 'cancelled')
+           AND status IN ('completed', 'failed', 'rejected')
          RETURNING playbook_id, incident_id, results",
     )
     .bind(&run_id)
@@ -4618,7 +4136,7 @@ pub async fn rollback_playbook_run(
                 let affected = sqlx::query(
                     "UPDATE blocked_entities SET active = FALSE
                      WHERE kind = 'ip' AND value = $1 AND active = TRUE
-                       AND (company_id = $2 OR company_id IS NULL)",
+                       AND company_id = $2",
                 )
                 .bind(ip)
                 .bind(&tenant.company_id)
@@ -4629,59 +4147,6 @@ pub async fn rollback_playbook_run(
                     "index": index, "action": action, "rollback_action": "unblock_ip",
                     "status": "completed", "result": {"ip": ip, "unblocked": affected > 0},
                     "affected": affected
-                }));
-            }
-            "disable_user" | "enable_user" => {
-                let inverse = if action == "disable_user" {
-                    "enable_user"
-                } else {
-                    "disable_user"
-                };
-                let user_id = result
-                    .get("user_id")
-                    .and_then(Value::as_str)
-                    .or_else(|| args.get("user_id").and_then(Value::as_str))
-                    .map(str::to_string);
-                let email = result
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .or_else(|| args.get("email").and_then(Value::as_str))
-                    .map(str::to_string);
-                let mut inverse_args = serde_json::Map::new();
-                if let Some(user_id) = &user_id {
-                    inverse_args.insert("user_id".to_string(), json!(user_id));
-                } else if let Some(email) = &email {
-                    inverse_args.insert("email".to_string(), json!(email));
-                } else {
-                    rollback_results.push(json!({
-                        "index": index, "action": action, "status": "skipped",
-                        "reason": "sin user_id/email"
-                    }));
-                    continue;
-                }
-                let inverse_step = json!({"action": inverse, "args": Value::Object(inverse_args)});
-                let outcome = execute_playbook_step(
-                    &state,
-                    &tenant.company_id,
-                    incident_id.as_deref(),
-                    &inverse_step,
-                )
-                .await;
-                rollback_results.push(match outcome {
-                    Ok(detail) => json!({
-                        "index": index, "action": action, "rollback_action": inverse,
-                        "status": "completed", "result": detail
-                    }),
-                    Err(err) => json!({
-                        "index": index, "action": action, "rollback_action": inverse,
-                        "status": "failed", "error": err.to_string()
-                    }),
-                });
-            }
-            "force_logout" => {
-                rollback_results.push(json!({
-                    "index": index, "action": action, "status": "skipped",
-                    "reason": "sesiones revocadas no son reversibles"
                 }));
             }
             "command" => {

@@ -30,13 +30,6 @@ pub async fn openapi_json() -> Json<Value> {
         }
     };
     add("/health", "get", "Estado del servicio", false);
-    add(
-        "/readyz",
-        "get",
-        "Readiness (base de datos y apagado ordenado)",
-        false,
-    );
-    add("/livez", "get", "Liveness del proceso", false);
     add("/metrics", "get", "Métricas Prometheus", false);
     add("/openapi.json", "get", "Especificación OpenAPI", false);
     add(
@@ -83,12 +76,6 @@ pub async fn openapi_json() -> Json<Value> {
         "/api/users/:id/role",
         "patch",
         "Cambiar rol o rol personalizado",
-        true,
-    );
-    add(
-        "/api/users/:id/active",
-        "patch",
-        "Activar o desactivar usuario",
         true,
     );
     add("/api/users/invitations", "get", "Listar invitaciones", true);
@@ -563,42 +550,6 @@ pub async fn openapi_json() -> Json<Value> {
         true,
     );
     add(
-        "/api/collectors/sflow/bindings",
-        "get",
-        "Listar bindings sFlow",
-        true,
-    );
-    add(
-        "/api/collectors/sflow/bindings",
-        "post",
-        "Crear binding sFlow por IP exportadora",
-        true,
-    );
-    add(
-        "/api/collectors/sflow/bindings/:id",
-        "delete",
-        "Eliminar binding sFlow",
-        true,
-    );
-    add(
-        "/api/collectors/snmp-traps/bindings",
-        "get",
-        "Listar bindings de SNMP traps",
-        true,
-    );
-    add(
-        "/api/collectors/snmp-traps/bindings",
-        "post",
-        "Crear binding de SNMP traps por IP exportadora",
-        true,
-    );
-    add(
-        "/api/collectors/snmp-traps/bindings/:id",
-        "delete",
-        "Eliminar binding de SNMP traps",
-        true,
-    );
-    add(
         "/api/forensics/:id/custody/verify",
         "get",
         "Verificar cadena de custodia forense",
@@ -740,12 +691,6 @@ pub async fn openapi_json() -> Json<Value> {
         true,
     );
     add("/api/catalog", "get", "Catálogo de planes", true);
-    add(
-        "/api/public/catalog",
-        "get",
-        "Catálogo público de planes",
-        false,
-    );
     Json(json!({
         "openapi": "3.0.3",
         "info": {

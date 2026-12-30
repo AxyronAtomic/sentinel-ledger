@@ -11,7 +11,6 @@ pub struct User {
     pub email: String,
     #[sqlx(default)]
     pub custom_role_id: Option<String>,
-    pub is_active: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -85,11 +84,6 @@ pub struct TokenPair {
     pub refresh_token: String,
     pub token_type: String,
     pub expires_in: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct UpdateUserActive {
-    pub active: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

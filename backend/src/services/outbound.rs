@@ -73,24 +73,13 @@ pub async fn dispatch_event(state: &AppState, company_id: &str, event_type: &str
             tracing::error!(error = %err, "no se pudo registrar entrega de webhook");
             continue;
         }
-        deliver(
-            &state.pool,
-            &state.http,
-            &delivery_id,
-            &url,
-            &secret,
-            event_type,
-            &event,
-            1,
-        )
-        .await;
+        deliver(state, &delivery_id, &url, &secret, event_type, &event, 1).await;
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn deliver(
-    pool: &sqlx::PgPool,
-    http: &reqwest::Client,
+    state: &AppState,
     delivery_id: &str,
     url: &str,
     secret: &str,
@@ -100,7 +89,25 @@ async fn deliver(
 ) {
     let body = serde_json::to_vec(event).unwrap_or_default();
     let signature = sign_payload(secret, &body);
-    let result = http
+    let pool = &state.pool;
+    if let Err(err) = crate::security::outbound_url::validate(url, state.config.production) {
+        if let Err(db_err) = sqlx::query(
+            "UPDATE webhook_deliveries
+             SET status = 'failed', attempts = $1, last_error = $2
+             WHERE id = $3",
+        )
+        .bind(attempts)
+        .bind(err.message)
+        .bind(delivery_id)
+        .execute(pool)
+        .await
+        {
+            tracing::error!(error = %db_err, "no se pudo actualizar entrega de webhook");
+        }
+        return;
+    }
+    let result = state
+        .external_http
         .post(url)
         .header("content-type", "application/json")
         .header("x-sentinel-event", event_type)
@@ -185,8 +192,7 @@ pub async fn retry_failed_deliveries(state: &AppState) -> usize {
     let mut retried = 0;
     for (id, url, secret, event_type, payload, attempts) in rows {
         deliver(
-            &state.pool,
-            &state.http,
+            state,
             &id,
             &url,
             &secret,

@@ -195,20 +195,18 @@ pub async fn callback(
         String,
         String,
         Option<String>,
-        bool,
         chrono::DateTime<Utc>,
     )> = sqlx::query_as(
-        "SELECT id, company_id, name, role, email, custom_role_id, is_active, created_at
+        "SELECT id, company_id, name, role, email, custom_role_id, created_at
              FROM users WHERE email = $1 AND is_active = TRUE",
     )
     .bind(&email)
     .fetch_optional(&state.pool)
     .await?;
 
-    let (id, company_id, name, role, email, custom_role_id, is_active, created_at) = match row {
+    let (id, company_id, name, role, email, custom_role_id, created_at) = match row {
         Some(row) => {
-            let (id, company_id, name, current_role, email, custom_role_id, is_active, created_at) =
-                row;
+            let (id, company_id, name, current_role, email, custom_role_id, created_at) = row;
             let mut effective_role = current_role.clone();
             if let Some(new_role) = mapped_role.as_ref() {
                 if new_role != &current_role {
@@ -250,7 +248,6 @@ pub async fn callback(
                 effective_role,
                 email,
                 custom_role_id,
-                is_active,
                 created_at,
             )
         }
@@ -326,7 +323,6 @@ pub async fn callback(
                 role,
                 email,
                 None,
-                true,
                 created_at,
             )
         }
@@ -338,7 +334,6 @@ pub async fn callback(
         role,
         email: email.clone(),
         custom_role_id,
-        is_active,
         created_at,
     };
     let pair = issue_token_pair(&state.pool, &state.config, &user).await?;

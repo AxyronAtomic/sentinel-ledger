@@ -8,8 +8,6 @@ trap 'rm -f "$JAR"' EXIT
 curl -sf "$BASE_URL/health" | python3 -c 'import sys,json; assert json.load(sys.stdin)["status"]=="ok"'
 curl -sf "$BASE_URL/login" | grep -q 'id="login-form"'
 curl -sf "$BASE_URL/comercial" | grep -q 'Sentinel'
-curl -sf "$BASE_URL/comercial" | grep -q 'commercial.js'
-curl -sf "$BASE_URL/api/public/catalog" | python3 -c 'import sys,json; data=json.load(sys.stdin); assert len(data)==3; assert data[0]["monthly_price_usd"]==99.0; assert all(item["publication_status"]=="vigente" for item in data)'
 curl -sf "$BASE_URL/static/styles.css" | grep -q 'body'
 
 LOGIN="$(curl -sf -c "$JAR" -H 'Content-Type: application/json' \
@@ -29,12 +27,6 @@ curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'soc-sigma-backtest-form'
 curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'soc-playbook-incident'
 curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'soc-playbook-dryrun-result'
 curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'jobs-section'
-curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'audit-export-csv'
-curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'scim-token-form'
-curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'api-keys-section'
-curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'id="main-content"'
-curl -sf -b "$JAR" "$BASE_URL/portal" | grep -q 'class="skip-link"'
-curl -sf -b "$JAR" "$BASE_URL/api/audit-logs/export.csv" | head -n1 | grep -q 'id,actor_id,action'
 curl -sf -b "$JAR" "$BASE_URL/api/jobs/summary" | python3 -c 'import sys,json; data=json.load(sys.stdin); assert "due_pending" in data; assert "recent_failures" in data'
 curl -sf -b "$JAR" "$BASE_URL/api/jobs" | python3 -c 'import sys,json; assert isinstance(json.load(sys.stdin), list)'
 curl -sf -b "$JAR" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \

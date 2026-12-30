@@ -1,3 +1,4 @@
+pub mod admins;
 pub mod pools;
 pub mod seed;
 

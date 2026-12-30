@@ -11,7 +11,7 @@ function badge(value) {
 
 function evidenceTable(evidences) {
   if (!evidences.length) return '<p class="empty">Sin evidencias.</p>';
-  return '<table><thead><tr><th scope="col">ID</th><th scope="col">Tipo</th><th scope="col">Descripción</th><th scope="col">Contenido</th></tr></thead><tbody>' +
+  return '<table><thead><tr><th>ID</th><th>Tipo</th><th>Descripción</th><th>Contenido</th></tr></thead><tbody>' +
     evidences.map(function (ev) {
       return '<tr><td>' + auth.escapeHtml(ev.id) + '</td><td>' + auth.escapeHtml(ev.kind) + '</td><td>' +
         auth.escapeHtml(ev.description) + '</td><td>' + auth.escapeHtml(ev.content) + '</td></tr>';
@@ -20,7 +20,7 @@ function evidenceTable(evidences) {
 
 function reviewTable(reviews) {
   if (!reviews.length) return '<p class="empty">Sin revisiones.</p>';
-  return '<table><thead><tr><th scope="col">ID</th><th scope="col">Revisor</th><th scope="col">Estado</th><th scope="col">Notas</th><th scope="col">Fecha</th></tr></thead><tbody>' +
+  return '<table><thead><tr><th>ID</th><th>Revisor</th><th>Estado</th><th>Notas</th><th>Fecha</th></tr></thead><tbody>' +
     reviews.map(function (rv) {
       return '<tr><td>' + auth.escapeHtml(rv.id) + '</td><td>' + auth.escapeHtml(rv.reviewer) + '</td>' +
         '<td><span class="badge badge-' + badge(rv.status) + '">' + auth.escapeHtml(rv.status) + '</span></td>' +
@@ -30,7 +30,7 @@ function reviewTable(reviews) {
 
 function decisionTable(decisions) {
   if (!decisions.length) return '<p class="empty">Sin decisiones registradas.</p>';
-  return '<table><thead><tr><th scope="col">ID</th><th scope="col">Acción</th><th scope="col">Motivo</th><th scope="col">Autor</th><th scope="col">Fecha</th><th scope="col">Evidencias</th></tr></thead><tbody>' +
+  return '<table><thead><tr><th>ID</th><th>Acción</th><th>Motivo</th><th>Autor</th><th>Fecha</th><th>Evidencias</th></tr></thead><tbody>' +
     decisions.map(function (decision) {
       return '<tr><td>' + auth.escapeHtml(decision.id) + '</td><td>' + auth.escapeHtml(decision.action) + '</td><td>' +
         auth.escapeHtml(decision.reason) + '</td><td>' + auth.escapeHtml(decision.author_name) + '</td><td>' +
@@ -41,7 +41,7 @@ function decisionTable(decisions) {
 
 function approvalTable(decisions) {
   if (!decisions.length) return '<p class="empty">Sin decisiones de aprobación.</p>';
-  return '<table><thead><tr><th scope="col">ID</th><th scope="col">Propuesta</th><th scope="col">Acción</th><th scope="col">Motivo</th><th scope="col">Autor</th><th scope="col">Fecha</th></tr></thead><tbody>' +
+  return '<table><thead><tr><th>ID</th><th>Propuesta</th><th>Acción</th><th>Motivo</th><th>Autor</th><th>Fecha</th></tr></thead><tbody>' +
     decisions.map(function (decision) {
       return '<tr><td>' + auth.escapeHtml(decision.id) + '</td><td>' + auth.escapeHtml(decision.proposal_id) + '</td><td>' +
         auth.escapeHtml(decision.action) + '</td><td>' + auth.escapeHtml(decision.reason) + '</td><td>' +
@@ -59,7 +59,7 @@ function claimsList(claims, emptyText) {
 
 function commentsTable(comments) {
   if (!comments.length) return '<p class="empty">Sin comentarios.</p>';
-  return '<table><thead><tr><th scope="col">Autor</th><th scope="col">Comentario</th><th scope="col">Fecha</th></tr></thead><tbody>' +
+  return '<table><thead><tr><th>Autor</th><th>Comentario</th><th>Fecha</th></tr></thead><tbody>' +
     comments.map(function (comment) {
       return '<tr><td>' + auth.escapeHtml(comment.author_name) + '</td><td>' + auth.escapeHtml(comment.body) +
         '</td><td>' + auth.escapeHtml(auth.formatDate(comment.created_at)) + '</td></tr>';
@@ -68,7 +68,7 @@ function commentsTable(comments) {
 
 function attachmentsTable(attachments) {
   if (!attachments.length) return '<p class="empty">Sin adjuntos.</p>';
-  return '<table><thead><tr><th scope="col">Archivo</th><th scope="col">Tipo</th><th scope="col">Tamaño</th><th scope="col">Fecha</th></tr></thead><tbody>' +
+  return '<table><thead><tr><th>Archivo</th><th>Tipo</th><th>Tamaño</th><th>Fecha</th></tr></thead><tbody>' +
     attachments.map(function (attachment) {
       return '<tr><td><a class="api-link" target="_blank" rel="noopener" href="/api/attachments/' +
         encodeURIComponent(attachment.id) + '">' + auth.escapeHtml(attachment.filename) + '</a></td><td>' +
@@ -395,7 +395,7 @@ async function loadTimeline() {
     if (!response.ok) throw new Error(await auth.readError(response, 'No se pudo cargar la línea de tiempo.'));
     const events = await response.json();
     box.innerHTML = events.length
-      ? '<table><thead><tr><th scope="col">Fecha</th><th scope="col">Tipo</th><th scope="col">Detalle</th><th scope="col">Actor</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th>Fecha</th><th>Tipo</th><th>Detalle</th><th>Actor</th></tr></thead><tbody>' +
         events.map(function (event) {
           return '<tr><td>' + auth.escapeHtml(auth.formatDate(event.at)) + '</td><td>' +
             auth.escapeHtml(event.kind) + '</td><td>' + auth.escapeHtml(event.title) + '</td><td>' +
@@ -473,7 +473,7 @@ async function loadContainment() {
     if (!response.ok) throw new Error(await auth.readError(response, 'No se pudieron cargar las acciones.'));
     const actions = await response.json();
     box.innerHTML = actions.length
-      ? '<table><thead><tr><th scope="col">Acción</th><th scope="col">Objetivo</th><th scope="col">Estado</th><th scope="col">Ejecutado por</th><th scope="col">Fecha</th></tr></thead><tbody>' +
+      ? '<table><thead><tr><th>Acción</th><th>Objetivo</th><th>Estado</th><th>Ejecutado por</th><th>Fecha</th></tr></thead><tbody>' +
         actions.map(function (action) {
           return '<tr><td>' + auth.escapeHtml(action.action_type) + '</td><td>' + auth.escapeHtml(action.target) + '</td><td>' +
             auth.escapeHtml(action.status) + '</td><td>' + auth.escapeHtml(action.executed_by) + '</td><td>' +

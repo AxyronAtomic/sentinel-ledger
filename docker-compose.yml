@@ -8,7 +8,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinel"]
       interval: 5s
@@ -18,7 +18,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -29,8 +29,10 @@ services:
     build: .
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-production}
+      SENTINEL_LEDGER_ADDR: 0.0.0.0:3000
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       DATABASE_URL: postgresql://sentinel:sentinel@db:5432/sentinel
-      JWT_SECRET: ${JWT_SECRET:-cambia_esta_clave_por_una_aleatoria_muy_larga_de_produccion}
+      JWT_SECRET: ${JWT_SECRET:?define JWT_SECRET con un valor aleatorio de 32 caracteres o más}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-30d}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}

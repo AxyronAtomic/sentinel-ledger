@@ -32,13 +32,7 @@ async fn plan_allows_advanced_ai(state: &AppState, company_id: &str) -> bool {
 
 fn validate_base_url(url: &str, production: bool) -> AppResult<String> {
     let trimmed = url.trim().trim_end_matches('/').to_string();
-    let parsed =
-        reqwest::Url::parse(&trimmed).map_err(|_| AppError::bad_request("base_url inválida"))?;
-    if parsed.scheme() != "https" && !(!production && parsed.scheme() == "http") {
-        return Err(AppError::bad_request(
-            "base_url debe usar https (http solo permitido fuera de producción)",
-        ));
-    }
+    crate::security::outbound_url::validate(&trimmed, production)?;
     Ok(trimmed)
 }
 

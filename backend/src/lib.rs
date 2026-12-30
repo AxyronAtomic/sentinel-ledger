@@ -16,7 +16,7 @@ use axum::{
     Router,
 };
 use sqlx::PgPool;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::Arc;
 use std::time::Duration;
 use tower_http::trace::TraceLayer;
 
@@ -31,8 +31,7 @@ pub struct AppState {
     pub metrics: Arc<metrics::Metrics>,
     pub rate_limiter: Arc<security::rate_limit::RateLimiter>,
     pub http: reqwest::Client,
-    pub ready: Arc<AtomicBool>,
-    pub shutdown: Arc<tokio::sync::watch::Sender<bool>>,
+    pub external_http: reqwest::Client,
 }
 
 impl AppState {
@@ -42,9 +41,10 @@ impl AppState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let redis_url = config.redis_url.clone();
-        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let external_http = security::outbound_url::client(config.production);
         Self {
             pool,
+            external_http,
             config: Arc::new(config),
             metrics: Arc::new(metrics::Metrics::new()),
             rate_limiter: Arc::new(security::rate_limit::RateLimiter::with_redis(
@@ -53,8 +53,6 @@ impl AppState {
                 redis_url,
             )),
             http,
-            ready: Arc::new(AtomicBool::new(true)),
-            shutdown: Arc::new(shutdown_tx),
         }
     }
 }
@@ -337,24 +335,6 @@ pub fn app(state: AppState) -> Router {
             axum::routing::delete(secops_syslog::delete_syslog_binding),
         )
         .route(
-            "/api/collectors/sflow/bindings",
-            get(secops_collectors::list_sflow_bindings)
-                .post(secops_collectors::create_sflow_binding),
-        )
-        .route(
-            "/api/collectors/sflow/bindings/:id",
-            axum::routing::delete(secops_collectors::delete_sflow_binding),
-        )
-        .route(
-            "/api/collectors/snmp-traps/bindings",
-            get(secops_collectors::list_snmp_trap_bindings)
-                .post(secops_collectors::create_snmp_trap_binding),
-        )
-        .route(
-            "/api/collectors/snmp-traps/bindings/:id",
-            axum::routing::delete(secops_collectors::delete_snmp_trap_binding),
-        )
-        .route(
             "/api/hardening/remediate",
             post(secops_advanced::remediate_hardening),
         )
@@ -426,7 +406,6 @@ pub fn app(state: AppState) -> Router {
         .route("/api/auth/2fa/disable", post(two_factor::disable))
         .route("/api/users", get(users::list_users))
         .route("/api/users/:id/role", patch(users::update_user_role))
-        .route("/api/users/:id/active", patch(users::update_user_active))
         .route(
             "/api/users/invitations",
             get(users::list_invitations).post(users::create_invitation),
@@ -579,10 +558,7 @@ pub fn app(state: AppState) -> Router {
 
     let public = Router::new()
         .route("/health", get(health::health))
-        .route("/readyz", get(health::readyz))
-        .route("/livez", get(health::livez))
         .route("/openapi.json", get(openapi::openapi_json))
-        .route("/api/public/catalog", get(catalog::public_catalog))
         .route("/metrics", get(health::metrics))
         .route("/api/auth/refresh", post(auth::routes::refresh))
         .route("/api/auth/sso/status", get(sso::status))
@@ -644,42 +620,21 @@ pub fn app(state: AppState) -> Router {
             state.clone(),
             security::firewall::enforce_security,
         ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::client_ip::resolve_client_ip,
+        ))
         .with_state(state)
 }
 
 pub async fn run(addr: std::net::SocketAddr, state: AppState) -> Result<(), std::io::Error> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let ready = state.ready.clone();
-    let shutdown = state.shutdown.clone();
-    axum::serve(listener, app(state))
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            ready.store(false, std::sync::atomic::Ordering::SeqCst);
-            let _ = shutdown.send(true);
-            tracing::info!("señal de apagado recibida; cerrando aceptación de tráfico");
-        })
+    let service = app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, service)
+        .with_graceful_shutdown(shutdown_signal())
         .await
 }
 
 async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        let mut terminate =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(signal) => signal,
-                Err(err) => {
-                    tracing::warn!(error = %err, "no se pudo registrar SIGTERM; se usará Ctrl+C");
-                    let _ = tokio::signal::ctrl_c().await;
-                    return;
-                }
-            };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = terminate.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
+    let _ = tokio::signal::ctrl_c().await;
 }

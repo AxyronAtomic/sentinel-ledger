@@ -185,8 +185,10 @@ pub async fn analyze_incident(
         ]
     });
     let endpoint = format!("{}/chat/completions", ai.base_url.trim_end_matches('/'));
-    let response = match state
-        .http
+    let Some(http) = ai.http_client(state) else {
+        return crate::services::analyst::analyst_summary(incident_id, evidences, available);
+    };
+    let response = match http
         .post(&endpoint)
         .bearer_auth(api_key)
         .json(&request_body)

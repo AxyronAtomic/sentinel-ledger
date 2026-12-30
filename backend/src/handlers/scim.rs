@@ -48,6 +48,8 @@ async fn authenticate_scim(state: &AppState, headers: &HeaderMap) -> AppResult<S
     .await?;
     let (company_id, actor_id) =
         row.ok_or_else(|| AppError::unauthorized("token SCIM inválido"))?;
+    let ip = crate::security::client_ip::client_ip(headers);
+    crate::security::firewall::ensure_ip_allowed(state, Some(&company_id), &ip).await?;
     Ok(ScimAuth {
         company_id,
         actor_id,
@@ -338,12 +340,16 @@ pub async fn patch_user(
             }
         }
     }
+    let mut tx = state.pool.begin().await?;
+    if active_update == Some(false) || role != "administrador" {
+        crate::db::admins::ensure_admin_remains(&mut tx, &auth.company_id, &user_id).await?;
+    }
     if let Some(active) = active_update {
         sqlx::query("UPDATE users SET is_active = $1 WHERE id = $2 AND company_id = $3")
             .bind(active)
             .bind(&user_id)
             .bind(&auth.company_id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await?;
         if !active {
             sqlx::query(
@@ -351,7 +357,7 @@ pub async fn patch_user(
                  WHERE user_id = $1 AND revoked_at IS NULL",
             )
             .bind(&user_id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await?;
         }
     }
@@ -360,8 +366,9 @@ pub async fn patch_user(
         .bind(&role)
         .bind(&user_id)
         .bind(&auth.company_id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     crate::audit::record(
         &state.pool,
         &auth.company_id,
@@ -385,6 +392,7 @@ pub async fn delete_user(
 ) -> AppResult<StatusCode> {
     let auth = authenticate_scim(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
+    crate::db::admins::ensure_admin_remains(&mut tx, &auth.company_id, &user_id).await?;
     let affected =
         sqlx::query("UPDATE users SET is_active = FALSE WHERE id = $1 AND company_id = $2")
             .bind(&user_id)

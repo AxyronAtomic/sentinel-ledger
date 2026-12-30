@@ -1,108 +1,36 @@
-use crate::{error::AppError, security::detection::record_event, AppState};
+use crate::{
+    error::{AppError, AppResult},
+    security::{client_ip::client_ip, detection::record_event},
+    AppState,
+};
 use axum::{
     extract::{Request, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
 };
 
-pub fn client_ip(headers: &HeaderMap) -> String {
-    if let Some(forwarded) = headers.get("x-forwarded-for") {
-        if let Ok(value) = forwarded.to_str() {
-            if let Some(first) = value
-                .split(',')
-                .next()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                return first.to_string();
-            }
-        }
-    }
-    if let Some(real_ip) = headers.get("x-real-ip") {
-        if let Ok(value) = real_ip.to_str() {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    "unknown".to_string()
-}
-
-fn normalize_ip(ip: &str) -> String {
-    let trimmed = ip.trim().trim_start_matches('[').trim_end_matches(']');
-    // Strip an IPv6 zone identifier such as fe80::1%eth0 before parsing.
-    trimmed
-        .split('%')
-        .next()
-        .unwrap_or(trimmed)
-        .trim()
-        .to_string()
-}
-
-pub fn is_loopback(ip: &str) -> bool {
-    let normalized = normalize_ip(ip);
-    if normalized.is_empty() || normalized == "unknown" || normalized == "localhost" {
+pub fn is_loopback_or_private(ip: &str) -> bool {
+    let ip = ip.trim().trim_start_matches('[').trim_end_matches(']');
+    if ip.is_empty() || ip == "unknown" || ip == "localhost" {
         return true;
     }
-    match normalized.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_unspecified(),
-        Ok(std::net::IpAddr::V6(v6)) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-        Err(_) => normalized.starts_with("127."),
+    if ip == "::1" || ip.starts_with("127.") || ip.starts_with("10.") || ip.starts_with("192.168.")
+    {
+        return true;
     }
-}
-
-pub fn is_private(ip: &str) -> bool {
-    let normalized = normalize_ip(ip);
-    match normalized.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_private() || v4.is_link_local() || is_cgnat(v4),
-        Ok(std::net::IpAddr::V6(v6)) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return v4.is_private() || v4.is_link_local() || is_cgnat(v4);
-            }
-            let first = v6.segments()[0];
-            // fc00::/7 Unique Local Addresses, fe80::/10 link-local.
-            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
-        Err(_) => {
-            if normalized.starts_with("10.")
-                || normalized.starts_with("192.168.")
-                || normalized.starts_with("169.254.")
-            {
+    if let Some(rest) = ip.strip_prefix("172.") {
+        if let Some(second) = rest
+            .split('.')
+            .next()
+            .and_then(|part| part.parse::<u8>().ok())
+        {
+            if (16..=31).contains(&second) {
                 return true;
             }
-            if let Some(rest) = normalized.strip_prefix("172.") {
-                if let Some(second) = rest
-                    .split('.')
-                    .next()
-                    .and_then(|part| part.parse::<u8>().ok())
-                {
-                    if (16..=31).contains(&second) {
-                        return true;
-                    }
-                }
-            }
-            false
         }
     }
-}
-
-fn is_cgnat(v4: std::net::Ipv4Addr) -> bool {
-    let octets = v4.octets();
-    octets[0] == 100 && (64..=127).contains(&octets[1])
-}
-
-pub fn is_loopback_or_private(ip: &str) -> bool {
-    let normalized = normalize_ip(ip);
-    if normalized.is_empty() || normalized == "unknown" || normalized == "localhost" {
-        return true;
-    }
-    is_loopback(&normalized) || is_private(&normalized)
+    false
 }
 
 fn suspicious_pattern(uri: &str) -> Option<&'static str> {
@@ -132,11 +60,11 @@ fn suspicious_pattern(uri: &str) -> Option<&'static str> {
 
 pub async fn enforce_security(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let ip = client_ip(req.headers());
-    let uri = req
-        .uri()
-        .path_and_query()
-        .map(|value| value.as_str().to_string())
-        .unwrap_or_else(|| req.uri().path().to_string());
+    let path = req.uri().path();
+    let uri = match req.uri().query() {
+        Some(query) if !is_search_path(path) => format!("{path}?{query}"),
+        _ => path.to_string(),
+    };
     if let Some(pattern) = suspicious_pattern(&uri) {
         record_event(
             &state.pool,
@@ -149,35 +77,47 @@ pub async fn enforce_security(State(state): State<AppState>, req: Request, next:
         .await;
         return AppError::bad_request("solicitud bloqueada por patrón de ataque").into_response();
     }
-    // Check all address classes: loopback is never added to blocked_entities,
-    // while private/ULA blocks are only created when a tenant explicitly opts
-    // in via auto_block_private_ips. This makes that opt-in actually enforce.
+    if let Err(err) = ensure_ip_allowed(&state, None, &ip).await {
+        return err.into_response();
+    }
+    next.run(req).await
+}
+
+fn is_search_path(path: &str) -> bool {
+    matches!(path, "/api/search" | "/api/incidents/search")
+}
+
+pub async fn ensure_ip_allowed(
+    state: &AppState,
+    company_id: Option<&str>,
+    ip: &str,
+) -> AppResult<()> {
+    if is_loopback_or_private(ip) {
+        return Ok(());
+    }
     let blocked: Option<String> = sqlx::query_scalar(
         "SELECT id FROM blocked_entities
          WHERE kind = 'ip' AND value = $1 AND active = TRUE
+           AND company_id IS NOT DISTINCT FROM $2
            AND (expires_at IS NULL OR expires_at > NOW())
          LIMIT 1",
     )
-    .bind(&ip)
+    .bind(ip)
+    .bind(company_id)
     .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
-    if blocked.is_some() {
-        state
-            .metrics
-            .auth_events
-            .with_label_values(&["security", "blocked_ip"])
-            .inc();
-        return (
-            StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({
-                "error": "acceso bloqueado por política de seguridad",
-                "status": 403
-            })),
-        )
-            .into_response();
+    .await?;
+    if blocked.is_none() {
+        return Ok(());
     }
-    next.run(req).await
+    state
+        .metrics
+        .auth_events
+        .with_label_values(&["security", "blocked_ip"])
+        .inc();
+    Err(AppError::new(
+        StatusCode::FORBIDDEN,
+        "acceso bloqueado por política de seguridad",
+    ))
 }
 
 pub async fn block_entity(

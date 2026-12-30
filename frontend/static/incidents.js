@@ -11,7 +11,7 @@ function renderIncidents(data) {
     container.innerHTML = '<p class="empty">No hay incidentes.</p>';
     return;
   }
-  let html = '<table><thead><tr><th scope="col">ID</th><th scope="col">Título</th><th scope="col">Severidad</th><th scope="col">Estado</th><th scope="col">Empresa</th><th scope="col">Fecha</th></tr></thead><tbody>';
+  let html = '<table><thead><tr><th>ID</th><th>Título</th><th>Severidad</th><th>Estado</th><th>Empresa</th><th>Fecha</th></tr></thead><tbody>';
   for (const inc of data) {
     html += '<tr>' +
       '<td><a class="api-link" href="/incident/' + encodeURIComponent(inc.id) + '">' + auth.escapeHtml(inc.id) + '</a></td>' +

@@ -42,8 +42,8 @@ async fn request_embeddings(
     let model = ai.embedding_model.as_ref()?;
     let api_key = ai.api_key.as_ref()?;
     let endpoint = format!("{}/embeddings", ai.base_url.trim_end_matches('/'));
-    let response = state
-        .http
+    let response = ai
+        .http_client(state)?
         .post(endpoint)
         .bearer_auth(api_key)
         .json(&json!({"model": model, "input": inputs}))

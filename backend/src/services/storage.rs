@@ -260,3 +260,54 @@ pub async fn get_object(state: &AppState, key: &str) -> AppResult<Vec<u8>> {
         AppError::not_found("archivo no disponible")
     })
 }
+
+pub async fn delete_object(state: &AppState, key: &str) -> AppResult<()> {
+    if let Some(config) = state.config.s3.as_ref() {
+        let (url, headers) = signed_request(config, "DELETE", key, &[])?;
+        let mut request = state.http.delete(url);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.map_err(|err| {
+            tracing::error!(error = %err, "falló borrado en S3");
+            AppError::service_unavailable("no se pudo borrar el archivo en S3")
+        })?;
+        let status = response.status();
+        if !status.is_success() && status != reqwest::StatusCode::NOT_FOUND {
+            return Err(AppError::service_unavailable("S3 rechazó el borrado"));
+        }
+        return Ok(());
+    }
+    let path = std::path::Path::new(&state.config.storage_dir).join(key);
+    match tokio::fs::remove_file(&path).await {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            tracing::error!(error = %err, "no se pudo borrar archivo local");
+            Err(AppError::internal("no se pudo borrar el archivo"))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub async fn purge_deleted_objects(state: &AppState) -> AppResult<u64> {
+    let paths: Vec<String> = sqlx::query_scalar(
+        "SELECT storage_path FROM storage_deletions ORDER BY created_at LIMIT 500",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut purged = 0;
+    for path in paths {
+        if delete_object(state, &path).await.is_err() {
+            sqlx::query("UPDATE storage_deletions SET created_at = NOW() WHERE storage_path = $1")
+                .bind(&path)
+                .execute(&state.pool)
+                .await?;
+            continue;
+        }
+        sqlx::query("DELETE FROM storage_deletions WHERE storage_path = $1")
+            .bind(&path)
+            .execute(&state.pool)
+            .await?;
+        purged += 1;
+    }
+    Ok(purged)
+}

@@ -53,7 +53,11 @@ async fn agent_auth(state: &AppState, headers: &HeaderMap) -> AppResult<(String,
             .bind(hash)
             .fetch_optional(&state.pool)
             .await?;
-    row.ok_or_else(|| AppError::unauthorized("token de agente inválido"))
+    let (asset_id, company_id) =
+        row.ok_or_else(|| AppError::unauthorized("token de agente inválido"))?;
+    let ip = crate::security::client_ip::client_ip(headers);
+    crate::security::firewall::ensure_ip_allowed(state, Some(&company_id), &ip).await?;
+    Ok((asset_id, company_id))
 }
 
 #[derive(Debug, Deserialize)]
@@ -382,10 +386,9 @@ pub struct AgentCheckin {
 pub(crate) async fn policy_settings(
     pool: &PgPool,
     company_id: &str,
-) -> (bool, bool, bool, bool, bool, bool) {
-    let row: Option<(String, bool, bool, bool, bool, bool)> = sqlx::query_as(
-        "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets,
-                auto_revoke_keys, auto_block_private_ips
+) -> (bool, bool, bool, bool, bool) {
+    let row: Option<(String, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets, auto_revoke_keys
          FROM security_policies WHERE company_id = $1",
     )
     .bind(company_id)
@@ -394,58 +397,11 @@ pub(crate) async fn policy_settings(
     .ok()
     .flatten();
     match row {
-        Some((mode, block, disable, isolate, revoke, block_private)) => (
-            mode == "enforce",
-            block,
-            disable,
-            isolate,
-            revoke,
-            block_private,
-        ),
-        None => (true, true, false, true, true, false),
+        Some((mode, block, disable, isolate, revoke)) => {
+            (mode == "enforce", block, disable, isolate, revoke)
+        }
+        None => (true, true, false, true, true),
     }
-}
-
-/// Queue an IP block. Loopback is never blockable; private/ULA/link-local
-/// addresses require the tenant's opt-in `auto_block_private_ips` policy.
-pub(crate) async fn block_ip_scoped(
-    state: &AppState,
-    company_id: Option<&str>,
-    ip: &str,
-    reason: &str,
-    incident_id: Option<&str>,
-    allow_private: bool,
-) -> Option<String> {
-    if ip.trim().is_empty() || ip == "unknown" || crate::security::firewall::is_loopback(ip) {
-        return None;
-    }
-    if crate::security::firewall::is_private(ip) && !allow_private {
-        return None;
-    }
-    let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM blocked_entities
-         WHERE kind = 'ip' AND value = $1 AND active = TRUE
-           AND (expires_at IS NULL OR expires_at > NOW()) LIMIT 1",
-    )
-    .bind(ip)
-    .fetch_optional(&state.pool)
-    .await
-    .ok()
-    .flatten();
-    if let Some(existing) = existing {
-        return Some(existing);
-    }
-    crate::security::firewall::block_entity(
-        &state.pool,
-        company_id,
-        "ip",
-        ip,
-        reason,
-        incident_id,
-        60,
-    )
-    .await
-    .ok()
 }
 
 pub(crate) async fn block_ip_public(
@@ -455,7 +411,34 @@ pub(crate) async fn block_ip_public(
     reason: &str,
     incident_id: Option<&str>,
 ) {
-    let _ = block_ip_scoped(state, company_id, ip, reason, incident_id, false).await;
+    if ip.trim().is_empty() || is_loopback_or_private(ip) {
+        return;
+    }
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM blocked_entities
+         WHERE kind = 'ip' AND value = $1 AND active = TRUE
+           AND company_id IS NOT DISTINCT FROM $2
+           AND (expires_at IS NULL OR expires_at > NOW()) LIMIT 1",
+    )
+    .bind(ip)
+    .bind(company_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    if existing.is_some() {
+        return;
+    }
+    let _ = crate::security::firewall::block_entity(
+        &state.pool,
+        company_id,
+        "ip",
+        ip,
+        reason,
+        incident_id,
+        60,
+    )
+    .await;
 }
 
 pub(crate) async fn record_action(
@@ -563,7 +546,7 @@ pub(crate) async fn create_soc_incident(
         json!({"title": title, "verdict": verdict, "severity": severity}),
     )
     .await;
-    let (enforce, auto_block, _auto_disable, auto_isolate, _auto_revoke, auto_block_private) =
+    let (enforce, auto_block, _auto_disable, auto_isolate, _auto_revoke) =
         policy_settings(&state.pool, company_id).await;
     let mut actions = Vec::new();
     if verdict == "ataque_confirmado" && enforce {
@@ -579,43 +562,9 @@ pub(crate) async fn create_soc_incident(
         .await;
         actions.push(json!({"action": "quarantine_incident", "status": "executed"}));
         if auto_block {
-            if let Some(ip) =
-                source_ip.filter(|value| !value.trim().is_empty() && *value != "unknown")
-            {
-                if is_loopback_or_private(ip) && crate::security::firewall::is_loopback(ip) {
-                    record_action(
-                        &state.pool,
-                        company_id,
-                        &incident_id,
-                        "block_ip",
-                        ip,
-                        "skipped",
-                        json!({"reason": "loopback_protected"}),
-                    )
-                    .await;
-                    actions.push(json!({"action": "block_ip", "target": ip, "status": "skipped", "reason": "loopback_protected"}));
-                } else if crate::security::firewall::is_private(ip) && !auto_block_private {
-                    record_action(
-                        &state.pool,
-                        company_id,
-                        &incident_id,
-                        "block_ip",
-                        ip,
-                        "skipped",
-                        json!({"reason": "private_ip_policy_disabled"}),
-                    )
-                    .await;
-                    actions.push(json!({"action": "block_ip", "target": ip, "status": "skipped", "reason": "private_ip_policy_disabled"}));
-                } else if let Some(block_id) = block_ip_scoped(
-                    state,
-                    Some(company_id),
-                    ip,
-                    reason,
-                    Some(&incident_id),
-                    auto_block_private,
-                )
-                .await
-                {
+            if let Some(ip) = source_ip.filter(|value| !value.trim().is_empty()) {
+                if !is_loopback_or_private(ip) {
+                    block_ip_public(state, Some(company_id), ip, reason, Some(&incident_id)).await;
                     record_action(
                         &state.pool,
                         company_id,
@@ -623,7 +572,7 @@ pub(crate) async fn create_soc_incident(
                         "block_ip",
                         ip,
                         "executed",
-                        json!({"blocked_entity_id": block_id}),
+                        json!({}),
                     )
                     .await;
                     actions.push(json!({"action": "block_ip", "target": ip, "status": "executed"}));
@@ -656,45 +605,14 @@ pub(crate) async fn create_soc_incident(
                     .execute(&state.pool)
                     .await?;
                     if !ip.is_empty() {
-                        if let Some(block_id) = block_ip_scoped(
+                        block_ip_public(
                             state,
                             Some(company_id),
                             &ip,
                             "aislamiento automático de activo",
                             Some(&incident_id),
-                            auto_block_private,
                         )
-                        .await
-                        {
-                            record_action(
-                                &state.pool,
-                                company_id,
-                                &incident_id,
-                                "block_ip",
-                                &ip,
-                                "executed",
-                                json!({"blocked_entity_id": block_id, "asset_id": asset_id}),
-                            )
-                            .await;
-                        } else if is_loopback_or_private(&ip) {
-                            record_action(
-                                &state.pool,
-                                company_id,
-                                &incident_id,
-                                "block_ip",
-                                &ip,
-                                "skipped",
-                                json!({
-                                    "reason": if crate::security::firewall::is_loopback(&ip) {
-                                        "loopback_protected"
-                                    } else {
-                                        "private_ip_policy_disabled"
-                                    },
-                                    "asset_id": asset_id
-                                }),
-                            )
-                            .await;
-                        }
+                        .await;
                     }
                     record_action(
                         &state.pool,
@@ -1736,22 +1654,8 @@ fn default_interval() -> i64 {
 }
 
 fn validate_monitor_url(url: &str, production: bool) -> AppResult<(String, String)> {
-    let parsed = reqwest::Url::parse(url.trim())
-        .map_err(|_| AppError::bad_request("URL de monitorización inválida"))?;
-    if parsed.scheme() != "https" && !(!production && parsed.scheme() == "http") {
-        return Err(AppError::bad_request(
-            "la URL de monitorización debe usar https (http solo fuera de producción)",
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::bad_request("URL sin host"))?
-        .to_string();
-    if production && is_loopback_or_private(&host) {
-        return Err(AppError::bad_request(
-            "no se permite monitorizar hosts privados en producción",
-        ));
-    }
+    let parsed = crate::security::outbound_url::validate(url, production)?;
+    let host = parsed.host_str().unwrap_or_default().to_string();
     Ok((url.trim().to_string(), host))
 }
 
@@ -1846,19 +1750,23 @@ pub async fn run_monitoring(state: &AppState) -> AppResult<Value> {
     let mut down = 0;
     for (id, company_id, name, url, previous) in targets {
         checked += 1;
-        let result = state
-            .http
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await;
+        let result = match validate_monitor_url(&url, state.config.production) {
+            Ok(_) => state
+                .external_http
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+                .map_err(|err| err.to_string()),
+            Err(err) => Err(err.message),
+        };
         let (status, error) = match result {
             Ok(response) if response.status().is_success() => ("online", None),
             Ok(response) => (
                 "offline",
                 Some(format!("HTTP {}", response.status().as_u16())),
             ),
-            Err(err) => ("offline", Some(err.to_string())),
+            Err(err) => ("offline", Some(err)),
         };
         sqlx::query(
             "UPDATE monitor_targets

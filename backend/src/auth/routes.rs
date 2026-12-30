@@ -50,61 +50,28 @@ pub async fn register(
         return Err(AppError::conflict("el email ya está registrado"));
     }
 
-    let (company_id, role, is_new_company) = if let Some(company_id) = payload.company_id {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)")
-                .bind(&company_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if !exists {
-            return Err(AppError::not_found("empresa no encontrada"));
-        }
-        let active_and_seats: Option<(i32, chrono::DateTime<Utc>)> = sqlx::query_as(
-            "SELECT seats, period_end FROM subscriptions
-             WHERE company_id = $1 AND status = 'activa' AND period_end > NOW()
-             ORDER BY created_at DESC LIMIT 1",
-        )
+    if payload.company_id.is_some() {
+        return Err(AppError::forbidden(
+            "para unirte a una empresa existente necesitas una invitación",
+        ));
+    }
+    let company_id = Uuid::new_v4().to_string();
+    let role = "administrador".to_string();
+    let company_name = payload
+        .company_name
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("Empresa de {name}"));
+    sqlx::query("INSERT INTO companies (id, name) VALUES ($1, $2)")
         .bind(&company_id)
-        .fetch_optional(&mut *tx)
+        .bind(company_name)
+        .execute(&mut *tx)
         .await?;
-        let Some((seats, _)) = active_and_seats else {
-            return Err(AppError::new(
-                StatusCode::PAYMENT_REQUIRED,
-                "la empresa no tiene una suscripción activa",
-            ));
-        };
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM users WHERE company_id = $1 AND is_active = TRUE",
-        )
-        .bind(&company_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if count >= seats as i64 {
-            return Err(AppError::conflict(
-                "la empresa alcanzó el límite de plazas de su plan",
-            ));
-        }
-        (company_id, "lector".to_string(), false)
-    } else {
-        let company_id = Uuid::new_v4().to_string();
-        let company_name = payload
-            .company_name
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| format!("Empresa de {name}"));
-        sqlx::query("INSERT INTO companies (id, name) VALUES ($1, $2)")
-            .bind(&company_id)
-            .bind(company_name)
-            .execute(&mut *tx)
-            .await?;
-        (company_id, "administrador".to_string(), true)
-    };
-
     let user_id = Uuid::new_v4().to_string();
     let user = sqlx::query_as::<_, User>(
         "INSERT INTO users (id, email, password_hash, role, company_id, name)
          VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, company_id, name, role, email, NULL::TEXT AS custom_role_id, is_active, created_at",
+         RETURNING id, company_id, name, role, email, NULL::TEXT AS custom_role_id, created_at",
     )
     .bind(&user_id)
     .bind(&email)
@@ -114,21 +81,18 @@ pub async fn register(
     .bind(&name)
     .fetch_one(&mut *tx)
     .await?;
-    if is_new_company {
-        // Prueba real de 30 días del plan Equipo.
-        let subscription_id = format!("SUB-{}", &Uuid::new_v4().simple().to_string()[..12]);
-        sqlx::query(
-            "INSERT INTO subscriptions
-                (id, company_id, plan, status, seats, billing_cycle, is_trial,
-                 period_start, period_end, cancel_at_period_end)
-             VALUES ($1, $2, 'SENTINEL-LEDGER-EQUIPO', 'activa', 10, 'monthly', TRUE,
-                     NOW(), NOW() + INTERVAL '30 days', FALSE)",
-        )
-        .bind(&subscription_id)
-        .bind(&company_id)
-        .execute(&mut *tx)
-        .await?;
-    }
+    let subscription_id = format!("SUB-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    sqlx::query(
+        "INSERT INTO subscriptions
+            (id, company_id, plan, status, seats, billing_cycle, is_trial,
+             period_start, period_end, cancel_at_period_end)
+         VALUES ($1, $2, 'SENTINEL-LEDGER-EQUIPO', 'activa', 10, 'monthly', TRUE,
+                 NOW(), NOW() + INTERVAL '30 days', FALSE)",
+    )
+    .bind(&subscription_id)
+    .bind(&company_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     crate::audit::record(
         &state.pool,
@@ -137,7 +101,7 @@ pub async fn register(
         "user.registered",
         "user",
         &user_id,
-        serde_json::json!({"email": email, "new_company": is_new_company}),
+        serde_json::json!({"email": email, "new_company": true}),
     )
     .await;
 
@@ -167,7 +131,7 @@ pub async fn login(
     Json(payload): Json<LoginRequest>,
 ) -> AppResult<Response> {
     check_origin(&headers, &state.config)?;
-    let client_ip = crate::security::firewall::client_ip(&headers);
+    let client_ip = crate::security::client_ip::client_ip(&headers);
     let email = validate_email(&payload.email)?;
     let row = sqlx::query_as::<_, UserWithPassword>(
         "SELECT id, email, password_hash, role, company_id, name, custom_role_id,
@@ -197,6 +161,7 @@ pub async fn login(
             return Err(AppError::unauthorized("credenciales inválidas"));
         }
     };
+    crate::security::firewall::ensure_ip_allowed(&state, Some(&row.company_id), &client_ip).await?;
     let valid = verify_password(payload.password, row.password_hash.clone()).await?;
     if !valid {
         crate::security::detection::record_event(
@@ -229,7 +194,6 @@ pub async fn login(
         role: row.role,
         email: row.email,
         custom_role_id: row.custom_role_id,
-        is_active: row.is_active,
         created_at: row.created_at,
     };
     let pair = issue_token_pair(&state.pool, &state.config, &user).await?;
@@ -361,7 +325,7 @@ pub async fn me(
 
 async fn fetch_user(pool: &PgPool, user_id: &str) -> AppResult<User> {
     sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, custom_role_id, is_active, created_at FROM users WHERE id = $1",
+        "SELECT id, company_id, name, role, email, custom_role_id, created_at FROM users WHERE id = $1",
     )
     .bind(user_id)
     .fetch_optional(pool)
@@ -437,7 +401,7 @@ pub async fn accept_invitation(
     let user = sqlx::query_as::<_, User>(
         "INSERT INTO users (id, email, password_hash, role, company_id, name)
          VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, company_id, name, role, email, NULL::TEXT AS custom_role_id, is_active, created_at",
+         RETURNING id, company_id, name, role, email, NULL::TEXT AS custom_role_id, created_at",
     )
     .bind(&user_id)
     .bind(&email)
@@ -692,7 +656,6 @@ async fn verify_two_factor_login(
         role: row.role.clone(),
         email: row.email.clone(),
         custom_role_id: row.custom_role_id.clone(),
-        is_active: row.is_active,
         created_at: row.created_at,
     };
     let pair = issue_token_pair(&state.pool, &state.config, &user).await?;

@@ -13,7 +13,7 @@ configuración los endpoints reales devuelven 503 y no cobran.
 El checkout acepta `{"plan":"equipo|empresa|corporativo","billing_cycle":"monthly|annual"}`
 y usa el precio vigente del catálogo con `price_data` recurrente; guarda
 `billing_cycle` y las plazas del plan en la suscripción. Si se omite el cuerpo,
-usa `STRIPE_PRICE_ID` cuando está configurado.
+mantiene el comportamiento legado con `STRIPE_PRICE_ID`.
 
 ## Precios de referencia
 

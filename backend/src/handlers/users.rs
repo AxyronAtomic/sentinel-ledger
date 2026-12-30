@@ -1,7 +1,6 @@
 use crate::{
     auth::TenantContext,
     error::{AppError, AppResult},
-    models::UpdateUserActive,
     models::{CreatedInvitation, Invitation, InviteUserRequest, UpdateUserRole, User},
     schemas::postgres::is_valid_role,
     security::{api_key::hash_secret, password::validate_email},
@@ -24,7 +23,7 @@ pub async fn list_users(
         return Err(AppError::forbidden("se requiere rol administrador"));
     }
     let users = sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, custom_role_id, is_active, created_at
+        "SELECT id, company_id, name, role, email, custom_role_id, created_at
          FROM users WHERE company_id = $1 ORDER BY created_at, email",
     )
     .bind(&tenant.company_id)
@@ -73,7 +72,7 @@ pub async fn update_user_role(
 
     let mut tx = state.pool.begin().await?;
     let target = sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, custom_role_id, is_active, created_at
+        "SELECT id, company_id, name, role, email, custom_role_id, created_at
          FROM users WHERE id = $1 AND company_id = $2 FOR UPDATE",
     )
     .bind(&user_id)
@@ -82,24 +81,14 @@ pub async fn update_user_role(
     .await?
     .ok_or_else(|| AppError::not_found("usuario no encontrado"))?;
 
-    if target.role == "administrador" && role != "administrador" && custom_role_id.is_none() {
-        let admins: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM users WHERE company_id = $1 AND role = 'administrador'",
-        )
-        .bind(&tenant.company_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if admins <= 1 {
-            return Err(AppError::conflict(
-                "la empresa debe conservar al menos un administrador",
-            ));
-        }
+    if role != "administrador" {
+        crate::db::admins::ensure_admin_remains(&mut tx, &tenant.company_id, &target.id).await?;
     }
 
     let updated = sqlx::query_as::<_, User>(
         "UPDATE users SET role = $1, custom_role_id = $2
          WHERE id = $3 AND company_id = $4
-         RETURNING id, company_id, name, role, email, custom_role_id, is_active, created_at",
+         RETURNING id, company_id, name, role, email, custom_role_id, created_at",
     )
     .bind(&role)
     .bind(custom_role_id)
@@ -116,82 +105,6 @@ pub async fn update_user_role(
         "user",
         &updated.id,
         serde_json::json!({"role": updated.role, "custom_role_id": updated.custom_role_id}),
-    )
-    .await;
-    Ok(Json(updated))
-}
-
-pub async fn update_user_active(
-    Path(user_id): Path<String>,
-    State(state): State<AppState>,
-    Extension(tenant): Extension<TenantContext>,
-    Json(payload): Json<UpdateUserActive>,
-) -> AppResult<Json<User>> {
-    if !tenant.can_manage_company() {
-        return Err(AppError::forbidden("se requiere rol administrador"));
-    }
-    if !payload.active && user_id == tenant.user_id {
-        return Err(AppError::conflict(
-            "no puedes desactivar tu propia cuenta de administrador",
-        ));
-    }
-    let mut tx = state.pool.begin().await?;
-    let target = sqlx::query_as::<_, User>(
-        "SELECT id, company_id, name, role, email, custom_role_id, is_active, created_at
-         FROM users WHERE id = $1 AND company_id = $2 FOR UPDATE",
-    )
-    .bind(&user_id)
-    .bind(&tenant.company_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::not_found("usuario no encontrado"))?;
-
-    if !payload.active && target.is_active && target.role == "administrador" {
-        let active_admins: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM users
-             WHERE company_id = $1 AND role = 'administrador' AND is_active = TRUE",
-        )
-        .bind(&tenant.company_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if active_admins <= 1 {
-            return Err(AppError::conflict(
-                "la empresa debe conservar al menos un administrador activo",
-            ));
-        }
-    }
-    let updated = sqlx::query_as::<_, User>(
-        "UPDATE users SET is_active = $1
-         WHERE id = $2 AND company_id = $3
-         RETURNING id, company_id, name, role, email, custom_role_id, is_active, created_at",
-    )
-    .bind(payload.active)
-    .bind(&user_id)
-    .bind(&tenant.company_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !payload.active {
-        sqlx::query(
-            "UPDATE refresh_tokens SET revoked_at = NOW()
-             WHERE user_id = $1 AND revoked_at IS NULL",
-        )
-        .bind(&user_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
-    crate::audit::record(
-        &state.pool,
-        &tenant.company_id,
-        Some(&tenant.user_id),
-        if payload.active {
-            "user.activated"
-        } else {
-            "user.deactivated"
-        },
-        "user",
-        &updated.id,
-        serde_json::json!({"email": updated.email, "active": updated.is_active}),
     )
     .await;
     Ok(Json(updated))
