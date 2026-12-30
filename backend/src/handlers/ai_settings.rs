@@ -11,11 +11,13 @@ use serde_json::{json, Value};
 pub const PLATFORM_AI_ADDON_USD: f64 = 49.0;
 
 async fn company_plan(state: &AppState, company_id: &str) -> Option<(String, bool)> {
-    crate::handlers::latest_subscription_row(&state.pool, company_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|row| (row.plan.clone(), row.access_enabled()))
+    match crate::handlers::latest_subscription_row(&state.pool, company_id).await {
+        Ok(row) => row.map(|row| (row.plan.clone(), row.access_enabled())),
+        Err(err) => {
+            tracing::error!(error = %err.message, company_id, "no se pudo consultar el plan para IA");
+            None
+        }
+    }
 }
 
 async fn plan_allows_advanced_ai(state: &AppState, company_id: &str) -> bool {
@@ -208,7 +210,13 @@ pub async fn update_settings(
             let api_key = match key {
                 Some(key) => key,
                 None => existing_key
-                    .and_then(|value| crate::security::secrets::decrypt_secret(&value).ok())
+                    .and_then(|value| match crate::security::secrets::decrypt_secret(&value) {
+                        Ok(key) => Some(key),
+                        Err(err) => {
+                            tracing::error!(error = %err, company_id = %tenant.company_id, "no se pudo descifrar la API key BYO existente");
+                            None
+                        }
+                    })
                     .ok_or_else(|| AppError::bad_request("api_key es obligatoria para BYO"))?,
             };
             let encrypted = encrypt_secret(&api_key).map_err(AppError::internal)?;

@@ -9,6 +9,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type HmacSha256 = Hmac<Sha256>;
 
+fn unix_seconds() -> u64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs(),
+        Err(err) => {
+            tracing::warn!(error = %err, "reloj del sistema anterior a UNIX_EPOCH");
+            0
+        }
+    }
+}
+
+async fn read_stripe_json(response: reqwest::Response) -> serde_json::Value {
+    match response.json().await {
+        Ok(value) => value,
+        Err(err) => {
+            tracing::warn!(error = %err, "respuesta de Stripe sin JSON válido");
+            serde_json::Value::Null
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckoutSessionResponse {
     pub id: String,
@@ -53,7 +73,7 @@ impl<'a> StripeClient<'a> {
                 AppError::service_unavailable("no se pudo contactar con Stripe")
             })?;
         let status = response.status();
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        let body: serde_json::Value = read_stripe_json(response).await;
         if !status.is_success() {
             tracing::error!(%status, body = %body, "stripe customer error");
             return Err(AppError::service_unavailable(
@@ -160,13 +180,7 @@ impl<'a> StripeClient<'a> {
             .bearer_auth(&self.config.secret_key)
             .header(
                 "Idempotency-Key",
-                format!(
-                    "checkout-{company_id}-{}",
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or_default()
-                ),
+                format!("checkout-{company_id}-{}", unix_seconds()),
             )
             .form(&form)
             .send()
@@ -176,7 +190,7 @@ impl<'a> StripeClient<'a> {
                 AppError::service_unavailable("no se pudo contactar con Stripe")
             })?;
         let status = response.status();
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        let body: serde_json::Value = read_stripe_json(response).await;
         if !status.is_success() {
             tracing::error!(%status, body = %body, "stripe checkout error");
             return Err(AppError::service_unavailable(
@@ -216,7 +230,7 @@ impl<'a> StripeClient<'a> {
                 AppError::service_unavailable("no se pudo contactar con Stripe")
             })?;
         let status = response.status();
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        let body: serde_json::Value = read_stripe_json(response).await;
         if !status.is_success() {
             tracing::error!(%status, body = %body, "stripe portal error");
             return Err(AppError::service_unavailable(
@@ -246,7 +260,7 @@ impl<'a> StripeClient<'a> {
                 AppError::service_unavailable("no se pudo consultar la suscripción en Stripe")
             })?;
         let get_status = get_response.status();
-        let get_body: serde_json::Value = get_response.json().await.unwrap_or_default();
+        let get_body: serde_json::Value = read_stripe_json(get_response).await;
         if !get_status.is_success() {
             tracing::error!(%get_status, body = %get_body, "stripe subscription get error");
             return Err(AppError::service_unavailable(
@@ -296,7 +310,7 @@ impl<'a> StripeClient<'a> {
                 AppError::service_unavailable("no se pudo crear el precio en Stripe")
             })?;
         let price_status = price_response.status();
-        let price_body: serde_json::Value = price_response.json().await.unwrap_or_default();
+        let price_body: serde_json::Value = read_stripe_json(price_response).await;
         if !price_status.is_success() {
             tracing::error!(%price_status, body = %price_body, "stripe price error");
             return Err(AppError::service_unavailable(
@@ -330,7 +344,7 @@ impl<'a> StripeClient<'a> {
                 AppError::service_unavailable("no se pudo actualizar la suscripción en Stripe")
             })?;
         let update_status = update_response.status();
-        let update_body: serde_json::Value = update_response.json().await.unwrap_or_default();
+        let update_body: serde_json::Value = read_stripe_json(update_response).await;
         if !update_status.is_success() {
             tracing::error!(%update_status, body = %update_body, "stripe subscription update error");
             return Err(AppError::service_unavailable(
@@ -360,7 +374,7 @@ impl<'a> StripeClient<'a> {
                 "Stripe rechazó la consulta de la suscripción",
             ));
         }
-        let get_body: serde_json::Value = get_response.json().await.unwrap_or_default();
+        let get_body: serde_json::Value = read_stripe_json(get_response).await;
         let item_id = get_body
             .get("items")
             .and_then(|items| items.get("data"))
@@ -415,10 +429,7 @@ pub fn verify_webhook_signature(
     if signatures.is_empty() {
         return Err(AppError::bad_request("firma Stripe sin v1"));
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
+    let now = unix_seconds() as i64;
     if (now - timestamp).abs() > 300 {
         return Err(AppError::bad_request(
             "timestamp de webhook fuera de tolerancia",

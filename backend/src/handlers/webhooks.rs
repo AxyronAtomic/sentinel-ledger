@@ -65,10 +65,13 @@ pub async fn stripe_webhook(
     )
     .await;
     if let Err(err) = result {
-        let _ = sqlx::query("DELETE FROM stripe_events WHERE event_id = $1")
+        if let Err(db_err) = sqlx::query("DELETE FROM stripe_events WHERE event_id = $1")
             .bind(&event_id)
             .execute(&state.pool)
-            .await;
+            .await
+        {
+            tracing::error!(error = %db_err, event_id, "no se pudo liberar evento de Stripe para reintento");
+        }
         state
             .metrics
             .stripe_webhooks

@@ -350,11 +350,20 @@ async fn probe_service(ip: Ipv4Addr, port: u16, mut stream: tokio::net::TcpStrea
     let mut product = String::new();
     if is_http_probe_port(port) {
         let request = format!("HEAD / HTTP/1.0\r\nHost: {ip}\r\nConnection: close\r\n\r\n");
-        let _ = tokio::time::timeout(
+        match tokio::time::timeout(
             Duration::from_millis(250),
             tokio::io::AsyncWriteExt::write_all(&mut stream, request.as_bytes()),
         )
-        .await;
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(%ip, port, error = %err, "no se pudo enviar sonda HTTP");
+            }
+            Err(_) => {
+                tracing::warn!(%ip, port, "timeout al enviar sonda HTTP");
+            }
+        }
     }
     if !is_tls_port(port) {
         let mut buffer = vec![0u8; 1024];
@@ -512,7 +521,7 @@ pub async fn run_discovery_scan_job(state: &AppState, payload: &Value) -> AppRes
                     .get("services")
                     .cloned()
                     .unwrap_or_else(|| json!([]));
-                let _ = insert_metric_sample(
+                if let Err(err) = insert_metric_sample(
                     &state.pool,
                     &company_id,
                     None,
@@ -530,7 +539,10 @@ pub async fn run_discovery_scan_job(state: &AppState, payload: &Value) -> AppRes
                         }),
                     },
                 )
-                .await;
+                .await
+                {
+                    tracing::warn!(error = %err.message, company_id, ip, "no se pudo guardar métrica de escaneo");
+                }
             }
             sqlx::query(
                 "UPDATE discovery_scans
@@ -1746,7 +1758,7 @@ async fn poll_snmp_row(state: &AppState, target: &SnmpTargetRow) -> AppResult<Va
                 })
                 .collect();
             if let Ok(ip) = host.parse::<IpAddr>() {
-                let _ = record_discovered_asset(
+                if let Err(err) = record_discovered_asset(
                     &state.pool,
                     company_id,
                     DiscoveryInput {
@@ -1755,7 +1767,10 @@ async fn poll_snmp_row(state: &AppState, target: &SnmpTargetRow) -> AppResult<Va
                         source: "snmp".to_string(),
                     },
                 )
-                .await;
+                .await
+                {
+                    tracing::warn!(error = %err.message, company_id, %ip, "no se pudo registrar activo SNMP");
+                }
             }
             if let Some(asset_id) = asset_id {
                 sqlx::query(
@@ -1785,7 +1800,7 @@ async fn poll_snmp_row(state: &AppState, target: &SnmpTargetRow) -> AppResult<Va
         }
         Err(err) => {
             let message = err.to_string();
-            let _ = insert_metric_sample(
+            if let Err(metric_err) = insert_metric_sample(
                 &state.pool,
                 company_id,
                 asset_id,
@@ -1798,7 +1813,10 @@ async fn poll_snmp_row(state: &AppState, target: &SnmpTargetRow) -> AppResult<Va
                     labels: json!({"host": host, "error": message}),
                 },
             )
-            .await;
+            .await
+            {
+                tracing::warn!(error = %metric_err.message, company_id, host, "no se pudo guardar métrica SNMP");
+            }
             sqlx::query(
                 "UPDATE snmp_targets SET last_polled_at = NOW(), last_status = 'error', last_error = $2
                  WHERE id = $1",
@@ -2579,16 +2597,19 @@ pub async fn process_netflow_datagram(
         .await?;
     }
     for ip in discovered {
-        let _ = record_discovered_asset(
+        if let Err(err) = record_discovered_asset(
             &state.pool,
             &company_id,
             DiscoveryInput {
-                ip,
+                ip: ip.clone(),
                 hostname: String::new(),
                 source: "netflow".to_string(),
             },
         )
-        .await;
+        .await
+        {
+            tracing::warn!(error = %err.message, company_id, %ip, "no se pudo registrar activo NetFlow");
+        }
     }
     Ok(flows.len())
 }
@@ -3078,16 +3099,19 @@ pub async fn process_sflow_datagram(
         .await?;
     }
     for ip in discovered {
-        let _ = record_discovered_asset(
+        if let Err(err) = record_discovered_asset(
             &state.pool,
             &company_id,
             DiscoveryInput {
-                ip,
+                ip: ip.clone(),
                 hostname: String::new(),
                 source: "sflow".to_string(),
             },
         )
-        .await;
+        .await
+        {
+            tracing::warn!(error = %err.message, company_id, %ip, "no se pudo registrar activo sFlow");
+        }
     }
     Ok(flows.len())
 }

@@ -45,11 +45,17 @@ pub async fn run_cleanup(pool: &PgPool) -> AppResult<u64> {
         .execute(pool)
         .await?
         .rows_affected();
-    if let Some(days) = std::env::var("INCIDENT_RETENTION_DAYS")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|days| *days > 0)
-    {
+    let retention_days = match std::env::var("INCIDENT_RETENTION_DAYS") {
+        Ok(value) => match value.parse::<i64>() {
+            Ok(days) if days > 0 => Some(days),
+            _ => {
+                tracing::warn!(value = %value, "INCIDENT_RETENTION_DAYS inválido; se usa la retención por plan");
+                None
+            }
+        },
+        Err(_) => None,
+    };
+    if let Some(days) = retention_days {
         total +=
             sqlx::query("DELETE FROM incidents WHERE updated_at < NOW() - ($1 * INTERVAL '1 day')")
                 .bind(days)
@@ -291,7 +297,11 @@ pub async fn delete_company(
     tx.commit().await?;
     let upload_dir =
         std::path::Path::new(&state.config.storage_dir).join(company_id.replace(['/', '\\'], "_"));
-    let _ = tokio::fs::remove_dir_all(upload_dir).await;
+    if let Err(err) = tokio::fs::remove_dir_all(&upload_dir).await {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(error = %err, path = %upload_dir.display(), company_id, "no se pudo eliminar directorio de adjuntos");
+        }
+    }
     if let Err(err) = crate::services::storage::purge_deleted_objects(&state).await {
         tracing::warn!(error = %err.message, "quedan archivos pendientes de borrado");
     }

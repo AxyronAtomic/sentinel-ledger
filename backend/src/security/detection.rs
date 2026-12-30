@@ -1,4 +1,4 @@
-use crate::{handlers::analytics::overview_data, AppState};
+use crate::AppState;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::OnceLock};
@@ -39,23 +39,28 @@ struct Policy {
 
 async fn load_policy(pool: &sqlx::PgPool, company_id: Option<&str>) -> Policy {
     if let Some(company_id) = company_id {
-        if let Ok(Some((mode, block, disable, isolate, block_private))) =
-            sqlx::query_as::<_, (String, bool, bool, bool, bool)>(
-                "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets,
-                        auto_block_private_ips
-                 FROM security_policies WHERE company_id = $1",
-            )
-            .bind(company_id)
-            .fetch_optional(pool)
-            .await
+        match sqlx::query_as::<_, (String, bool, bool, bool, bool)>(
+            "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets,
+                    auto_block_private_ips
+             FROM security_policies WHERE company_id = $1",
+        )
+        .bind(company_id)
+        .fetch_optional(pool)
+        .await
         {
-            return Policy {
-                mode,
-                auto_block_ips: block,
-                auto_disable_users: disable,
-                auto_isolate_assets: isolate,
-                auto_block_private_ips: block_private,
-            };
+            Ok(Some((mode, block, disable, isolate, block_private))) => {
+                return Policy {
+                    mode,
+                    auto_block_ips: block,
+                    auto_disable_users: disable,
+                    auto_isolate_assets: isolate,
+                    auto_block_private_ips: block_private,
+                };
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(error = %err, company_id, "no se pudo cargar la política de seguridad; usando valores por defecto");
+            }
         }
     }
     Policy {
@@ -76,7 +81,7 @@ async fn record_action(
     status: &str,
     details: Value,
 ) {
-    let _ = sqlx::query(
+    if let Err(err) = sqlx::query(
         "INSERT INTO containment_actions
             (id, company_id, incident_id, action_type, target, status, details)
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -92,7 +97,10 @@ async fn record_action(
     .bind(status)
     .bind(details)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::error!(error = %err, action_type, company_id, "no se pudo registrar acción de contención");
+    }
 }
 
 /// Extract every syntactically valid IPv4/IPv6 address from free text.
@@ -156,7 +164,7 @@ async fn block_ip_once(
     if !is_blockable_ip(ip, allow_private) {
         return None;
     }
-    let existing: Option<String> = sqlx::query_scalar(
+    let existing: Option<String> = match sqlx::query_scalar(
         "SELECT id FROM blocked_entities
          WHERE kind = 'ip' AND value = $1 AND active = TRUE
            AND company_id IS NOT DISTINCT FROM $2
@@ -166,11 +174,17 @@ async fn block_ip_once(
     .bind(company_id)
     .fetch_optional(&state.pool)
     .await
-    .unwrap_or(None);
+    {
+        Ok(existing) => existing,
+        Err(err) => {
+            tracing::error!(error = %err, ip, "no se pudo consultar bloqueo existente");
+            None
+        }
+    };
     if let Some(existing) = existing {
         return Some(existing);
     }
-    crate::security::firewall::block_entity(
+    match crate::security::firewall::block_entity(
         &state.pool,
         company_id,
         "ip",
@@ -180,7 +194,13 @@ async fn block_ip_once(
         60,
     )
     .await
-    .ok()
+    {
+        Ok(id) => Some(id),
+        Err(err) => {
+            tracing::error!(error = %err, ip, "no se pudo bloquear IP");
+            None
+        }
+    }
 }
 
 async fn isolate_assets_matching_ip(
@@ -206,7 +226,10 @@ async fn isolate_assets_matching_ip(
     .await
     {
         Ok(rows) => rows,
-        Err(_) => return,
+        Err(err) => {
+            tracing::error!(error = %err, company_id, ip, "no se pudieron consultar activos para aislar");
+            return;
+        }
     };
     for (asset_id, hostname, asset_ip) in assets {
         let updated = sqlx::query(
@@ -217,10 +240,15 @@ async fn isolate_assets_matching_ip(
         .bind(company_id)
         .execute(&state.pool)
         .await;
-        if updated.map(|r| r.rows_affected() == 0).unwrap_or(true) {
-            continue;
+        match updated {
+            Ok(result) if result.rows_affected() == 0 => continue,
+            Ok(_) => {}
+            Err(err) => {
+                tracing::error!(error = %err, asset_id, "no se pudo aislar activo");
+                continue;
+            }
         }
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             "INSERT INTO asset_commands (id, company_id, asset_id, command_type, args)
              VALUES ($1, $2, $3, 'isolate_network', '{}'::jsonb)",
         )
@@ -231,7 +259,10 @@ async fn isolate_assets_matching_ip(
         .bind(company_id)
         .bind(&asset_id)
         .execute(&state.pool)
-        .await;
+        .await
+        {
+            tracing::error!(error = %err, asset_id, "no se pudo encolar comando de aislamiento");
+        }
         if !asset_ip.is_empty() {
             if is_blockable_ip(&asset_ip, block_private) {
                 if let Some(block_id) = block_ip_once(
@@ -839,7 +870,6 @@ pub async fn run_detection(state: &AppState) -> Result<Value, crate::error::AppE
             .execute(&state.pool)
             .await?;
     }
-    let _ = overview_data(&state.pool, "ACME-001").await;
     Ok(json!({
         "events_processed": ids.len(),
         "threats_found": groups.len(),

@@ -33,17 +33,19 @@ fn parse_claims(
             if statement.is_empty() {
                 return None;
             }
-            let evidence_ids: Vec<String> = item
-                .get("evidence_ids")
-                .and_then(Value::as_array)
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(Value::as_str)
-                        .filter(|id| valid_ids.iter().any(|valid| valid == id))
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let evidence_ids: Vec<String> = match item.get("evidence_ids") {
+                Some(Value::Array(ids)) => ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| valid_ids.iter().any(|valid| valid == id))
+                    .map(str::to_string)
+                    .collect(),
+                Some(other) => {
+                    tracing::warn!(field = %other, "evidence_ids de la respuesta IA no es un arreglo; se ignora");
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
             Some(AnalystClaim {
                 classification: classification.to_string(),
                 statement: statement.chars().take(1000).collect(),
@@ -216,7 +218,13 @@ pub async fn analyze_incident(
         }
     };
     let status = response.status();
-    let body: Value = response.json().await.unwrap_or_default();
+    let body: Value = match response.json().await {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::error!(error = %err, %status, "respuesta del LLM no es JSON válido");
+            Value::Null
+        }
+    };
     if !status.is_success() {
         tracing::error!(%status, body = %body, "LLM rechazó la solicitud");
         let tokens = estimate_tokens(&user_prompt);
@@ -256,6 +264,10 @@ pub async fn analyze_incident(
         + (output_tokens as f64 / 1_000_000.0) * ai.output_usd_per_1m;
     let parsed: Option<Value> = serde_json::from_str(strip_fence(content)).ok();
     let Some(parsed) = parsed.filter(|value| value.is_object()) else {
+        tracing::warn!(
+            incident_id,
+            "salida del LLM inválida; usando analista local"
+        );
         log_usage(
             state,
             company_id,

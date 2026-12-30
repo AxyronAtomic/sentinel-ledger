@@ -90,7 +90,8 @@
       renderPlans(plans, target, document);
       if (message) message.textContent = '';
     })
-    .catch(function () {
+    .catch(function (error) {
+      console.warn('No se pudo cargar el catálogo de planes:', error);
       showCatalogError(target, message);
     });
 })();

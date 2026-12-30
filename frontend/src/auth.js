@@ -56,7 +56,8 @@
         body: '{}'
       });
       return response.ok;
-    } catch (_error) {
+    } catch (error) {
+      console.warn('No se pudo renovar la sesión:', error);
       return false;
     }
   }
@@ -109,8 +110,9 @@
         headers: headers,
         body: '{}'
       });
-    } catch (_error) {
+    } catch (error) {
       // El cierre de sesión local debe continuar aunque falle la red.
+      console.warn('No se pudo notificar el cierre de sesión:', error);
     }
     window.location.replace('/login');
   }

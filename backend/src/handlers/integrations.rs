@@ -134,14 +134,20 @@ async fn ingest_normalized(
     };
     let mut severity = severity;
     let mut rule_tags: Vec<String> = Vec::new();
-    let rules: Vec<(String, String, String, Vec<String>)> = sqlx::query_as(
+    let rules: Vec<(String, String, String, Vec<String>)> = match sqlx::query_as(
         "SELECT source, title_contains, severity_override, tags
          FROM ingest_rules WHERE company_id = $1 AND enabled = TRUE",
     )
     .bind(&tenant.company_id)
     .fetch_all(&state.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rules) => rules,
+        Err(err) => {
+            tracing::error!(error = %err, company_id = %tenant.company_id, "no se pudieron cargar reglas de ingesta");
+            Vec::new()
+        }
+    };
     let title_lower = title.to_lowercase();
     for (rule_source, contains, severity_override, tags) in rules {
         if !rule_source.is_empty() && rule_source != source {
@@ -265,9 +271,12 @@ async fn ingest_normalized(
             }),
         )
         .await;
-        let _ =
+        if let Err(err) =
             crate::security::detection::classify_incident(state, &tenant.company_id, &incident_id)
-                .await;
+                .await
+        {
+            tracing::error!(error = %err.message, company_id = %tenant.company_id, incident_id, "no se pudo clasificar incidente agrupado");
+        }
         return Ok((
             StatusCode::OK,
             Json(IntegrationEventResult {
@@ -346,8 +355,11 @@ async fn ingest_normalized(
         }),
     )
     .await;
-    let _ = crate::security::detection::classify_incident(state, &tenant.company_id, &incident_id)
-        .await;
+    if let Err(err) =
+        crate::security::detection::classify_incident(state, &tenant.company_id, &incident_id).await
+    {
+        tracing::error!(error = %err.message, company_id = %tenant.company_id, incident_id, "no se pudo clasificar incidente ingestado");
+    }
     Ok((
         StatusCode::CREATED,
         Json(IntegrationEventResult {

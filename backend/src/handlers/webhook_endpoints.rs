@@ -2,7 +2,7 @@ use crate::{
     auth::TenantContext,
     error::{AppError, AppResult},
     models::{CreateWebhookEndpoint, CreatedWebhookEndpoint, WebhookDelivery, WebhookEndpoint},
-    services::outbound::{dispatch_event, supported_event},
+    services::outbound::supported_event,
     AppState,
 };
 use axum::{
@@ -241,7 +241,6 @@ pub async fn test_endpoint(
     .bind(&delivery_id)
     .execute(&state.pool)
     .await?;
-    let _ = dispatch_event; // se mantiene disponible para otros handlers
     Ok(Json(json!({
         "delivery_id": delivery_id,
         "status": status,

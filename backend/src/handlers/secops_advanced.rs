@@ -858,7 +858,7 @@ pub async fn verify_forensics(
         seals_report.push(report);
     }
     let intact = status == "completed" && hash_matches && signature_valid && seals_valid;
-    let _ = record_custody_event(
+    if let Err(err) = record_custody_event(
         &state.pool,
         &collection_id,
         &tenant.company_id,
@@ -869,7 +869,10 @@ pub async fn verify_forensics(
             "signature_valid": signature_valid, "seals_valid": seals_valid
         }),
     )
-    .await;
+    .await
+    {
+        tracing::error!(error = %err.message, collection_id, "no se pudo registrar evento de custodia");
+    }
     Ok(Json(json!({
         "collection_id": collection_id,
         "status": status,
@@ -1068,7 +1071,10 @@ async fn create_hunt_alert(
         return Ok(None);
     }
     let content: String = serde_json::to_string(events)
-        .unwrap_or_else(|_| "[]".to_string())
+        .unwrap_or_else(|err| {
+            tracing::error!(error = %err, company_id, hunt_name, "no se pudieron serializar eventos de hunting");
+            "[]".to_string()
+        })
         .chars()
         .take(8000)
         .collect();
@@ -1155,19 +1161,29 @@ pub async fn run_due_hunts(state: &AppState) -> AppResult<Value> {
     let mut processed = 0usize;
     let mut matches = 0usize;
     for (id, company_id, name, query_value, frequency, alert_on_results) in due {
-        let Ok(query) = serde_json::from_value::<HuntQuery>(query_value) else {
-            continue;
+        let query = match serde_json::from_value::<HuntQuery>(query_value) {
+            Ok(query) => query,
+            Err(err) => {
+                tracing::error!(error = %err, hunt_id = %id, company_id, "consulta de hunting guardada inválida");
+                continue;
+            }
         };
-        let events = execute_hunt(state, &company_id, &query)
-            .await
-            .unwrap_or_default();
+        let events = match execute_hunt(state, &company_id, &query).await {
+            Ok(events) => events,
+            Err(err) => {
+                tracing::error!(error = %err.message, hunt_id = %id, company_id, "no se pudo ejecutar hunting programado");
+                Vec::new()
+            }
+        };
         if !events.is_empty() {
             matches += 1;
             if alert_on_results {
-                let _ = create_hunt_alert(state, &company_id, &name, &events).await;
+                if let Err(err) = create_hunt_alert(state, &company_id, &name, &events).await {
+                    tracing::error!(error = %err.message, hunt_id = %id, company_id, "no se pudo crear alerta de hunting");
+                }
             }
         }
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             "UPDATE saved_hunts
              SET last_run_at = NOW(), next_run_at = NOW() + $1 * INTERVAL '1 second'
              WHERE id = $2 AND company_id = $3",
@@ -1176,7 +1192,10 @@ pub async fn run_due_hunts(state: &AppState) -> AppResult<Value> {
         .bind(&id)
         .bind(&company_id)
         .execute(&state.pool)
-        .await;
+        .await
+        {
+            tracing::error!(error = %err, hunt_id = %id, company_id, "no se pudo actualizar programación de hunting");
+        }
         processed += 1;
     }
     Ok(json!({"processed": processed, "with_results": matches}))
@@ -3686,13 +3705,18 @@ async fn execute_playbook_step(
 }
 
 async fn playbook_cancel_requested(pool: &PgPool, run_id: &str) -> bool {
-    sqlx::query_scalar::<_, bool>("SELECT cancel_requested FROM playbook_runs WHERE id = $1")
+    match sqlx::query_scalar::<_, bool>("SELECT cancel_requested FROM playbook_runs WHERE id = $1")
         .bind(run_id)
         .fetch_optional(pool)
         .await
-        .ok()
-        .flatten()
-        .unwrap_or(false)
+    {
+        Ok(Some(cancelled)) => cancelled,
+        Ok(None) => false,
+        Err(err) => {
+            tracing::error!(error = %err, run_id, "no se pudo comprobar la cancelación del playbook");
+            false
+        }
+    }
 }
 
 async fn run_playbook_instance(
@@ -3889,7 +3913,11 @@ pub(crate) async fn run_matching_playbooks(
         if !playbook_conditions_match(&playbook.conditions, Some(&incident)) {
             continue;
         }
-        let _ = run_playbook_instance(state, company_id, &playbook, Some(&incident.id)).await;
+        if let Err(err) =
+            run_playbook_instance(state, company_id, &playbook, Some(&incident.id)).await
+        {
+            tracing::error!(error = %err.message, playbook_id = %playbook.id, company_id, incident_id = %incident.id, "no se pudo ejecutar playbook");
+        }
     }
     Ok(())
 }

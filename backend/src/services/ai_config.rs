@@ -18,9 +18,13 @@ impl EffectiveAi {
         if self.mode != "byo" {
             return Some(&state.http);
         }
-        crate::security::outbound_url::validate(&self.base_url, state.config.production)
-            .ok()
-            .map(|_| &state.external_http)
+        match crate::security::outbound_url::validate(&self.base_url, state.config.production) {
+            Ok(_url) => Some(&state.external_http),
+            Err(err) => {
+                tracing::warn!(error = %err.message, base_url = %self.base_url, "URL base BYO de IA inválida; no se usa cliente HTTP");
+                None
+            }
+        }
     }
 
     fn disabled() -> Self {
@@ -39,43 +43,59 @@ impl EffectiveAi {
 }
 
 async fn plan_allows_advanced_ai(state: &AppState, company_id: &str) -> bool {
-    crate::handlers::latest_subscription_row(&state.pool, company_id)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|row| {
+    match crate::handlers::latest_subscription_row(&state.pool, company_id).await {
+        Ok(row) => row.is_some_and(|row| {
             row.access_enabled()
                 && matches!(
                     row.plan.as_str(),
                     "SENTINEL-LEDGER-EMPRESA" | "SENTINEL-LEDGER-CORPORATIVO"
                 )
-        })
+        }),
+        Err(err) => {
+            tracing::error!(error = %err.message, company_id, "no se pudo consultar el plan para IA avanzada");
+            false
+        }
+    }
 }
 
 pub async fn effective_ai(state: &AppState, company_id: &str) -> EffectiveAi {
     #[allow(clippy::type_complexity)]
-    let row: Option<(
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        i64,
-    )> = sqlx::query_as(
+    let row = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+        ),
+    >(
         "SELECT mode, base_url, model, embedding_model, api_key_encrypted, monthly_token_budget
              FROM company_ai_settings WHERE company_id = $1",
     )
     .bind(company_id)
     .fetch_optional(&state.pool)
-    .await
-    .ok()
-    .flatten();
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(err) => {
+            tracing::error!(error = %err, company_id, "no se pudo cargar la configuración de IA");
+            None
+        }
+    };
     if let Some((mode, base_url, model, embedding_model, key_encrypted, budget)) = row {
         match mode.as_str() {
             "byo" => {
-                let api_key = key_encrypted
-                    .as_deref()
-                    .and_then(|value| crate::security::secrets::decrypt_secret(value).ok());
+                let api_key = key_encrypted.as_deref().and_then(|value| {
+                    match crate::security::secrets::decrypt_secret(value) {
+                        Ok(key) => Some(key),
+                        Err(err) => {
+                            tracing::error!(error = %err, company_id, "no se pudo descifrar la API key BYO");
+                            None
+                        }
+                    }
+                });
                 let Some(api_key) = api_key else {
                     return EffectiveAi::disabled();
                 };
@@ -101,13 +121,19 @@ pub async fn effective_ai(state: &AppState, company_id: &str) -> EffectiveAi {
                 };
             }
             "platform" => {
-                let addon: Option<bool> =
-                    sqlx::query_scalar("SELECT ai_platform_addon FROM companies WHERE id = $1")
-                        .bind(company_id)
-                        .fetch_optional(&state.pool)
-                        .await
-                        .ok()
-                        .flatten();
+                let addon: Option<bool> = match sqlx::query_scalar(
+                    "SELECT ai_platform_addon FROM companies WHERE id = $1",
+                )
+                .bind(company_id)
+                .fetch_optional(&state.pool)
+                .await
+                {
+                    Ok(addon) => addon,
+                    Err(err) => {
+                        tracing::error!(error = %err, company_id, "no se pudo consultar addon de IA");
+                        None
+                    }
+                };
                 if addon != Some(true) || !plan_allows_advanced_ai(state, company_id).await {
                     return EffectiveAi::disabled();
                 }

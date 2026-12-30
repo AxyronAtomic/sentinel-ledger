@@ -22,7 +22,56 @@ function showLoadError(target, error, fallback) {
     auth.escapeHtml((error && error.message) || fallback || 'No se pudieron cargar los datos.') + '</p>';
 }
 
+function setupPortalNav() {
+  const links = Array.from(document.querySelectorAll('.portal-nav a[href^="#"]'));
+  if (!links.length) return;
+  const targets = links.map(function (link) {
+    return { link: link, target: document.querySelector(link.getAttribute('href')) };
+  });
+  const sidebar = links[0].closest('.portal-sidebar');
+  function syncVisibility() {
+    let visibleCount = 0;
+    targets.forEach(function (item) {
+      const li = item.link.closest('li');
+      const visible = Boolean(item.target && !item.target.hidden);
+      if (li) li.hidden = !visible;
+      if (visible) visibleCount += 1;
+    });
+    if (sidebar) sidebar.classList.toggle('has-nav', visibleCount > 0);
+  }
+  const observer = new MutationObserver(syncVisibility);
+  targets.forEach(function (item) {
+    if (item.target) observer.observe(item.target, { attributes: true, attributeFilter: ['hidden'] });
+  });
+  syncVisibility();
+  links.forEach(function (link) {
+    link.addEventListener('click', function (event) {
+      const target = document.querySelector(link.getAttribute('href'));
+      if (!target || target.hidden) return;
+      event.preventDefault();
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', link.getAttribute('href'));
+      }
+    });
+  });
+  if ('IntersectionObserver' in window) {
+    const visible = targets.filter(function (item) { return item.target; });
+    const io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) return;
+        links.forEach(function (link) { link.classList.remove('active'); });
+        const match = targets.find(function (item) { return item.target === entry.target; });
+        if (match) match.link.classList.add('active');
+      });
+    }, { rootMargin: '-20% 0px -65% 0px', threshold: 0 });
+    visible.forEach(function (item) { io.observe(item.target); });
+  }
+}
+
 async function init() {
+  setupPortalNav();
   try {
     currentUser = await auth.loadCurrentUser();
     auth.showUser(currentUser);
@@ -264,6 +313,9 @@ async function loadUsers() {
   }
   const users = await usersRes.json();
   const customRoles = rolesRes.ok ? await rolesRes.json() : [];
+  if (!rolesRes.ok) {
+    console.warn('No se pudieron cargar los roles personalizados:', await auth.readError(rolesRes, 'roles no disponibles'));
+  }
   const roles = ['lector', 'analista', 'aprobador', 'administrador'];
   target.innerHTML = '<table aria-label="Usuarios de la empresa"><thead><tr><th scope="col">Nombre</th><th scope="col">Correo</th><th scope="col">Rol</th><th scope="col">Estado</th><th scope="col">Acciones</th></tr></thead><tbody>' +
     users.map(function (user) {
@@ -288,6 +340,13 @@ async function loadUsers() {
         '<button type="button" class="' + toggleClass + '" data-toggle-user-active="' + auth.escapeHtml(user.id) + '" data-next-active="' + (active ? 'false' : 'true') + '"' + toggleDisabled +
         ' aria-label="' + toggleLabel + ' a ' + auth.escapeHtml(user.name) + '">' + toggleLabel + '</button></td></tr>';
     }).join('') + '</tbody></table><p id="users-message" class="small" role="status"></p>';
+  if (!rolesRes.ok) {
+    const rolesWarning = document.getElementById('users-message');
+    if (rolesWarning) {
+      rolesWarning.textContent = 'No se pudieron cargar los roles personalizados; se muestran solo los roles base.';
+      rolesWarning.className = 'small error';
+    }
+  }
   target.onclick = async function (event) {
     const saveButton = event.target.closest('[data-save-role]');
     const toggleButton = event.target.closest('[data-toggle-user-active]');
@@ -400,7 +459,10 @@ async function loadInvitations() {
       if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo revocar.'));
       await loadInvitations();
     } catch (error) {
-      document.getElementById('invite-user-message').textContent = error.message || 'No se pudo revocar.';
+      const message = document.getElementById('invite-user-message');
+      message.textContent = error.message || 'No se pudo revocar.';
+      message.className = 'small error';
+      button.disabled = false;
     }
   };
 }
@@ -1351,6 +1413,8 @@ async function loadAiSettings() {
       document.getElementById('ai-pricing').textContent =
         'Precios: local USD 0 · BYO USD 0 (pagas tu proveedor) · IA gestionada plataforma USD ' +
         pricing.platform_addon_price_usd + '/mes.';
+    } else {
+      console.warn('No se pudo cargar el precio de IA:', await auth.readError(pricingRes, 'precio no disponible'));
     }
   } catch (error) {
     message.textContent = (error && error.message) || 'No se pudo cargar la configuración de IA.';
@@ -1391,8 +1455,23 @@ async function loadSecurityAdmin() {
       target.onclick = async function (event) {
         const button = event.target.closest('[data-unblock]');
         if (!button) return;
-        const res = await auth.authFetch('/api/security/blocked/' + encodeURIComponent(button.getAttribute('data-unblock')), { method: 'DELETE' });
-        if (res.ok) await loadSecurityAdmin();
+        const message = document.getElementById('security-message');
+        button.disabled = true;
+        try {
+          const res = await auth.authFetch('/api/security/blocked/' + encodeURIComponent(button.getAttribute('data-unblock')), { method: 'DELETE' });
+          if (!res.ok) throw new Error(await auth.readError(res, 'No se pudo desbloquear la entidad.'));
+          if (message) {
+            message.textContent = 'Entidad desbloqueada.';
+            message.className = 'small success';
+          }
+          await loadSecurityAdmin();
+        } catch (error) {
+          if (message) {
+            message.textContent = error.message || 'No se pudo desbloquear la entidad.';
+            message.className = 'small error';
+          }
+          button.disabled = false;
+        }
       };
     }
     const eventsRes = await auth.authFetch('/api/security/events');
@@ -1412,6 +1491,11 @@ async function loadSecurityAdmin() {
     }
   } catch (error) {
     showLoadError(document.getElementById('security-blocked-list'), error, 'No se pudo cargar la administración de seguridad.');
+    const message = document.getElementById('security-message');
+    if (message) {
+      message.textContent = (error && error.message) || 'No se pudo cargar la administración de seguridad.';
+      message.className = 'small error';
+    }
   }
 }
 

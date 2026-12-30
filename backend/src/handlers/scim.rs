@@ -376,10 +376,9 @@ pub async fn patch_user(
         "scim.user_updated",
         "user",
         &user_id,
-        json!({"role": role, "active": active_update}),
+        json!({"role": role, "active": active_update, "email": email}),
     )
     .await;
-    let _ = email;
     Ok(Json(
         fetch_scim_user(&state, &auth.company_id, &user_id).await?,
     ))

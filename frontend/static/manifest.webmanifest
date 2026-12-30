@@ -3,8 +3,8 @@
   "short_name": "Sentinel",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#102723",
+  "theme_color": "#102723",
   "lang": "es",
   "description": "Registro operativo de incidentes, evidencias y decisiones"
 }

@@ -87,7 +87,26 @@ async fn deliver(
     event: &Value,
     attempts: i32,
 ) {
-    let body = serde_json::to_vec(event).unwrap_or_default();
+    let body = match serde_json::to_vec(event) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::error!(error = %err, delivery_id, "no se pudo serializar el evento de webhook");
+            if let Err(db_err) = sqlx::query(
+                "UPDATE webhook_deliveries
+                 SET status = 'failed', attempts = $1, last_error = $2
+                 WHERE id = $3",
+            )
+            .bind(attempts)
+            .bind(format!("evento no serializable: {err}"))
+            .bind(delivery_id)
+            .execute(&state.pool)
+            .await
+            {
+                tracing::error!(error = %db_err, delivery_id, "no se pudo actualizar entrega de webhook");
+            }
+            return;
+        }
+    };
     let signature = sign_payload(secret, &body);
     let pool = &state.pool;
     if let Err(err) = crate::security::outbound_url::validate(url, state.config.production) {

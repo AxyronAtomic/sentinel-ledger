@@ -508,7 +508,9 @@ pub async fn forgot_password(
         state.config.base_url.trim_end_matches('/')
     );
     if let Some(email_config) = state.config.email.as_ref() {
-        let _ = send_password_reset(&state.http, email_config, &email, &reset_url).await;
+        if !send_password_reset(&state.http, email_config, &email, &reset_url).await {
+            tracing::error!(user_id = %user_id, "no se pudo enviar correo de recuperación");
+        }
     }
     crate::audit::record(
         &state.pool,

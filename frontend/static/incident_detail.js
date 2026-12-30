@@ -90,7 +90,7 @@ function proposalsHtml(proposals) {
         '<button type="button" class="danger" data-proposal-action="rechazar" data-proposal-id="' + proposalId + '">Rechazar</button>' +
         '</div>';
     }
-    return '<div class="card"><p><strong>' + auth.escapeHtml(proposal.title) + '</strong></p>' +
+    return '<div class="card proposal-card"><p><strong>' + auth.escapeHtml(proposal.title) + '</strong></p>' +
       '<p><strong>Alcance:</strong> ' + auth.escapeHtml(proposal.scope) + '</p>' +
       '<p><strong>Impacto esperado:</strong> ' + auth.escapeHtml(proposal.expected_impact) + '</p>' +
       '<p><strong>Estado:</strong> ' + auth.escapeHtml(proposal.status) + '</p>' +
@@ -106,22 +106,28 @@ function renderDetail(data) {
   const evidenceOptions = data.evidences.map(function (ev) {
     return '<option value="' + auth.escapeHtml(ev.id) + '">' + auth.escapeHtml(ev.id) + ' — ' + auth.escapeHtml(ev.description) + '</option>';
   }).join('');
+  const metaItem = function (label, value) {
+    return '<div class="detail-meta-item"><span class="meta-label">' + auth.escapeHtml(label) +
+      '</span><span class="meta-value">' + value + '</span></div>';
+  };
   detailBody.innerHTML =
-    '<div class="card">' +
-      '<p><strong>ID:</strong> ' + auth.escapeHtml(data.incident.id) + '</p>' +
-      '<p><strong>Severidad:</strong> <span class="badge ' + sevBadge + '">' + auth.escapeHtml(data.incident.severity) + '</span></p>' +
-      '<p><strong>Estado:</strong> <span class="badge ' + stBadge + '">' + auth.escapeHtml(data.incident.status) + '</span></p>' +
-      '<p><strong>Empresa:</strong> ' + auth.escapeHtml(data.incident.company_id) + '</p>' +
-      '<p><strong>Responsable:</strong> ' + auth.escapeHtml(data.incident.assignee_id || 'sin asignar') + '</p>' +
-      '<p><strong>Etiquetas:</strong> ' + auth.escapeHtml((data.incident.tags || []).join(', ') || 'ninguna') + '</p>' +
-      '<p><strong>Creado:</strong> ' + auth.escapeHtml(auth.formatDate(data.incident.created_at)) + '</p>' +
-      (data.incident.closed_at ? '<p><strong>Cerrado:</strong> ' + auth.escapeHtml(auth.formatDate(data.incident.closed_at)) + '</p>' : '') +
-      '<p><strong>Resumen:</strong> ' + auth.escapeHtml(data.incident.summary) + '</p>' +
-      '<p><strong>Veredicto:</strong> ' + auth.escapeHtml(data.incident.verdict || 'indeterminado') +
-      (data.incident.verdict_confidence ? ' (confianza ' + Number(data.incident.verdict_confidence).toFixed(2) + ')' : '') +
-      (data.incident.quarantined ? ' — CUARENTENA' : '') + '</p>' +
-      (data.incident.verdict_reason ? '<p><strong>Motivo:</strong> ' + auth.escapeHtml(data.incident.verdict_reason) + '</p>' : '') +
-      '<div class="actions"><button type="button" id="report-pdf" class="secondary">Descargar reporte PDF</button>' +
+    '<div class="card detail-summary">' +
+      '<div class="detail-meta-grid">' +
+        metaItem('ID', auth.escapeHtml(data.incident.id)) +
+        metaItem('Severidad', '<span class="badge ' + sevBadge + '">' + auth.escapeHtml(data.incident.severity) + '</span>') +
+        metaItem('Estado', '<span class="badge ' + stBadge + '">' + auth.escapeHtml(data.incident.status) + '</span>') +
+        metaItem('Empresa', auth.escapeHtml(data.incident.company_id)) +
+        metaItem('Responsable', auth.escapeHtml(data.incident.assignee_id || 'sin asignar')) +
+        metaItem('Creado', auth.escapeHtml(auth.formatDate(data.incident.created_at))) +
+        (data.incident.closed_at ? metaItem('Cerrado', auth.escapeHtml(auth.formatDate(data.incident.closed_at))) : '') +
+        metaItem('Etiquetas', auth.escapeHtml((data.incident.tags || []).join(', ') || 'ninguna')) +
+      '</div>' +
+      '<div class="detail-summary-text"><strong>Resumen:</strong> ' + auth.escapeHtml(data.incident.summary) + '</div>' +
+      '<div class="detail-verdict"><strong>Veredicto:</strong> ' + auth.escapeHtml(data.incident.verdict || 'indeterminado') +
+      (data.incident.verdict_confidence ? ' <span class="badge">confianza ' + Number(data.incident.verdict_confidence).toFixed(2) + '</span>' : '') +
+      (data.incident.quarantined ? ' <span class="badge badge-alta">cuarentena</span>' : '') + '</div>' +
+      (data.incident.verdict_reason ? '<p class="small"><strong>Motivo:</strong> ' + auth.escapeHtml(data.incident.verdict_reason) + '</p>' : '') +
+      '<div class="actions detail-actions"><button type="button" id="report-pdf" class="secondary">Descargar reporte PDF</button>' +
       '<button type="button" id="timeline-load" class="secondary">Ver línea de tiempo</button>' +
       '<button type="button" id="rag-load" class="secondary">Análisis con precedentes (RAG)</button>' +
       '<button type="button" id="related-load" class="secondary">Casos relacionados</button>' +

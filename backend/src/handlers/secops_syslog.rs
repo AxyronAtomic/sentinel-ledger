@@ -292,8 +292,11 @@ pub fn spawn_syslog_tcp_listener(state: AppState, listen: String) {
                             match socket.read(&mut buffer).await {
                                 Ok(0) => {
                                     if !pending.trim().is_empty() {
-                                        let _ =
-                                            process_syslog_text(&state, peer.ip(), &pending).await;
+                                        if let Err(err) =
+                                            process_syslog_text(&state, peer.ip(), &pending).await
+                                        {
+                                            tracing::warn!(error = %err.message, peer = %peer.ip(), "no se pudo procesar syslog TCP pendiente");
+                                        }
                                     }
                                     break;
                                 }

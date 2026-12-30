@@ -148,11 +148,15 @@ document.getElementById('accept-invite-form').addEventListener('submit', async f
 
 
 fetch('/api/auth/sso/status', { credentials: 'same-origin' })
-  .then(function (response) { return response.ok ? response.json() : { enabled: false }; })
+  .then(function (response) {
+    if (response.ok) return response.json();
+    console.warn('El estado SSO devolvió HTTP ' + response.status);
+    return { enabled: false };
+  })
   .then(function (status) {
     if (status.enabled) {
       const section = document.getElementById('sso-login');
       if (section) section.hidden = false;
     }
   })
-  .catch(function () {});
+  .catch(function (error) { console.warn('No se pudo consultar el estado SSO:', error); });

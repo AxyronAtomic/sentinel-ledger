@@ -39,7 +39,13 @@ pub async fn send_email(
         }
         Ok(response) => {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(err) => {
+                    tracing::warn!(error = %err, "no se pudo leer la respuesta del proveedor de correo");
+                    String::new()
+                }
+            };
             tracing::error!(%status, body = %body, "proveedor de correo rechazó el envío");
             false
         }

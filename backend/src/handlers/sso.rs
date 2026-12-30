@@ -33,7 +33,10 @@ async fn discover(state: &AppState, issuer: &str) -> AppResult<(String, String, 
             "el proveedor SSO rechazó el discovery",
         ));
     }
-    let body: serde_json::Value = response.json().await.unwrap_or_default();
+    let body: serde_json::Value = response.json().await.map_err(|err| {
+        tracing::error!(error = %err, "respuesta discovery OIDC no es JSON válido");
+        AppError::service_unavailable("respuesta discovery OIDC inválida")
+    })?;
     let field = |name: &str| {
         body.get(name)
             .and_then(|value| value.as_str())
@@ -136,7 +139,10 @@ pub async fn callback(
     if !token_response.status().is_success() {
         return Err(AppError::unauthorized("el proveedor SSO rechazó el código"));
     }
-    let token_body: serde_json::Value = token_response.json().await.unwrap_or_default();
+    let token_body: serde_json::Value = token_response.json().await.map_err(|err| {
+        tracing::error!(error = %err, "respuesta de token OIDC no es JSON válido");
+        AppError::service_unavailable("respuesta de token OIDC inválida")
+    })?;
     let access_token = token_body
         .get("access_token")
         .and_then(|value| value.as_str())
@@ -154,7 +160,10 @@ pub async fn callback(
     if !userinfo.status().is_success() {
         return Err(AppError::unauthorized("el proveedor SSO rechazó userinfo"));
     }
-    let profile: serde_json::Value = userinfo.json().await.unwrap_or_default();
+    let profile: serde_json::Value = userinfo.json().await.map_err(|err| {
+        tracing::error!(error = %err, "respuesta userinfo OIDC no es JSON válido");
+        AppError::service_unavailable("respuesta userinfo OIDC inválida")
+    })?;
     let raw_email = profile
         .get("email")
         .and_then(|value| value.as_str())

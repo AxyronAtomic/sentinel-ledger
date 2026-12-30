@@ -6,126 +6,139 @@ pub fn commercial_page() -> &'static str {
     include_str!("commercial.html")
 }
 
-const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
+const LOGIN_PAGE: &str = r##"<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Iniciar sesión — Sentinel Ledger</title>
 <link rel="manifest" href="/static/manifest.webmanifest" />
-<meta name="theme-color" content='#0f172a' />
+<meta name="theme-color" content="#102723" />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<a class="skip-link" href='#main-content'>Saltar al contenido principal</a>
-<header>
-  <div class="topbar">
-    <h1>Sentinel Ledger</h1>
-    <nav><a href="/comercial">Producto</a></nav>
-  </div>
-</header>
-<main class="auth-wrap" id="main-content" tabindex="-1">
-  <h2>Acceso al panel</h2>
-  <p class="small">Inicia sesión con tu cuenta de Sentinel Ledger. La sesión usa cookies HttpOnly con protección CSRF y renovación automática.</p>
+<a class="skip-link" href="#main-content">Saltar al contenido principal</a>
+<div class="login-shell">
+  <aside class="login-brand" aria-label="Sentinel Ledger">
+    <a class="brand" href="/comercial"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-text">Sentinel <span>Ledger</span></span></a>
+    <div class="login-brand-copy">
+      <p class="eyebrow">SecOps multiempresa con evidencia trazable</p>
+      <h1>Detecta, contiene y documenta cada incidente.</h1>
+      <p>Accede al panel operativo para revisar incidentes, evidencias, decisiones, respuesta autónoma, forense y auditoría de tu empresa.</p>
+      <ul class="login-features">
+        <li>Sesiones con cookies HttpOnly, CSRF y renovación automática.</li>
+        <li>Roles, 2FA TOTP, SSO OIDC, SCIM 2.0 y claves API con scopes.</li>
+        <li>Detección explicable, contención y trazabilidad aislada por empresa.</li>
+      </ul>
+    </div>
+    <p class="login-brand-foot">Sentinel Ledger · Plataforma SecOps sobre PostgreSQL</p>
+  </aside>
+  <main class="login-panel" id="main-content" tabindex="-1">
+    <div class="login-panel-inner">
+      <div class="topbar login-nav"><nav aria-label="Navegación de acceso"><a href="/comercial">Producto</a></nav></div>
+      <h2>Acceso al panel</h2>
+      <p class="small">Inicia sesión con tu cuenta de Sentinel Ledger. La sesión usa cookies HttpOnly con protección CSRF y renovación automática.</p>
 
-  <form id="login-form" class="card login-card">
-    <h2>Iniciar sesión</h2>
-    <label>Email
-      <input type="email" id="login-email" name="email" autocomplete="email" required />
-    </label>
-    <label>Contraseña
-      <input type="password" id="login-password" name="password" autocomplete="current-password" required />
-    </label>
-    <label>Código 2FA (si está activado)
-      <input type="text" id="login-totp" name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456 o código de recuperación" />
-    </label>
-    <button type="submit" id="login-submit">Entrar</button>
-    <p id="login-error" class="error" role="alert"></p>
-    <p class="small" id="sso-login" hidden><a href="/api/auth/sso/start">Continuar con SSO (OIDC)</a></p>
-  </form>
+      <form id="login-form" class="card login-card">
+        <h2>Iniciar sesión</h2>
+        <label>Email
+          <input type="email" id="login-email" name="email" autocomplete="email" required />
+        </label>
+        <label>Contraseña
+          <input type="password" id="login-password" name="password" autocomplete="current-password" required />
+        </label>
+        <label>Código 2FA (si está activado)
+          <input type="text" id="login-totp" name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456 o código de recuperación" />
+        </label>
+        <button type="submit" id="login-submit">Entrar</button>
+        <p id="login-error" class="error" role="alert"></p>
+        <p class="small" id="sso-login" hidden><a href="/api/auth/sso/start">Continuar con SSO (OIDC)</a></p>
+      </form>
 
-  <details class="card login-card">
-    <summary>¿Olvidaste tu contraseña?</summary>
-    <form id="forgot-form" class="form-spaced">
-      <label>Email de tu cuenta
-        <input type="email" id="forgot-email" name="email" autocomplete="email" required />
-      </label>
-      <button type="submit" id="forgot-submit">Enviar recuperación</button>
-      <p id="forgot-message" class="small" role="status"></p>
-      <p id="forgot-error" class="error" role="alert"></p>
-    </form>
-  </details>
+      <details class="card login-card">
+        <summary>¿Olvidaste tu contraseña?</summary>
+        <form id="forgot-form" class="form-spaced">
+          <label>Email de tu cuenta
+            <input type="email" id="forgot-email" name="email" autocomplete="email" required />
+          </label>
+          <button type="submit" id="forgot-submit">Enviar recuperación</button>
+          <p id="forgot-message" class="small" role="status"></p>
+          <p id="forgot-error" class="error" role="alert"></p>
+        </form>
+      </details>
 
-  <details class="card login-card" id="reset-details" hidden>
-    <summary>Restablecer contraseña</summary>
-    <form id="reset-form" class="form-spaced">
-      <label>Nueva contraseña (mínimo 8 caracteres)
-        <input type="password" id="reset-password" name="password" autocomplete="new-password" minlength="8" required />
-      </label>
-      <button type="submit" id="reset-submit">Guardar nueva contraseña</button>
-      <p id="reset-error" class="error" role="alert"></p>
-      <p id="reset-message" class="success" role="status"></p>
-    </form>
-  </details>
+      <details class="card login-card" id="reset-details" hidden>
+        <summary>Restablecer contraseña</summary>
+        <form id="reset-form" class="form-spaced">
+          <label>Nueva contraseña (mínimo 8 caracteres)
+            <input type="password" id="reset-password" name="password" autocomplete="new-password" minlength="8" required />
+          </label>
+          <button type="submit" id="reset-submit">Guardar nueva contraseña</button>
+          <p id="reset-error" class="error" role="alert"></p>
+          <p id="reset-message" class="success" role="status"></p>
+        </form>
+      </details>
 
-  <details class="card login-card" id="invite-details" hidden>
-    <summary>Aceptar invitación</summary>
-    <form id="accept-invite-form" class="form-spaced">
-      <label>Tu nombre
-        <input type="text" id="invite-name" name="name" autocomplete="name" />
-      </label>
-      <label>Contraseña (mínimo 8 caracteres)
-        <input type="password" id="invite-password" name="password" autocomplete="new-password" minlength="8" required />
-      </label>
-      <button type="submit" id="invite-submit">Crear mi cuenta</button>
-      <p id="invite-error" class="error" role="alert"></p>
-    </form>
-  </details>
+      <details class="card login-card" id="invite-details" hidden>
+        <summary>Aceptar invitación</summary>
+        <form id="accept-invite-form" class="form-spaced">
+          <label>Tu nombre
+            <input type="text" id="invite-name" name="name" autocomplete="name" />
+          </label>
+          <label>Contraseña (mínimo 8 caracteres)
+            <input type="password" id="invite-password" name="password" autocomplete="new-password" minlength="8" required />
+          </label>
+          <button type="submit" id="invite-submit">Crear mi cuenta</button>
+          <p id="invite-error" class="error" role="alert"></p>
+        </form>
+      </details>
 
-  <details class="card login-card">
-    <summary>¿No tienes cuenta? Crear cuenta de empresa</summary>
-    <form id="register-form" class="form-spaced">
-      <label>Nombre
-        <input type="text" id="register-name" name="name" autocomplete="name" />
-      </label>
-      <label>Email
-        <input type="email" id="register-email" name="email" autocomplete="email" required />
-      </label>
-      <label>Empresa
-        <input type="text" id="register-company" name="company_name" autocomplete="organization" placeholder="Nombre de tu empresa" />
-      </label>
-      <label>Contraseña (mínimo 8 caracteres)
-        <input type="password" id="register-password" name="password" autocomplete="new-password" minlength="8" required />
-      </label>
-      <button type="submit" id="register-submit">Crear cuenta</button>
-      <p id="register-error" class="error" role="alert"></p>
-    </form>
-  </details>
-</main>
+      <details class="card login-card">
+        <summary>¿No tienes cuenta? Crear cuenta de empresa</summary>
+        <form id="register-form" class="form-spaced">
+          <label>Nombre
+            <input type="text" id="register-name" name="name" autocomplete="name" />
+          </label>
+          <label>Email
+            <input type="email" id="register-email" name="email" autocomplete="email" required />
+          </label>
+          <label>Empresa
+            <input type="text" id="register-company" name="company_name" autocomplete="organization" placeholder="Nombre de tu empresa" />
+          </label>
+          <label>Contraseña (mínimo 8 caracteres)
+            <input type="password" id="register-password" name="password" autocomplete="new-password" minlength="8" required />
+          </label>
+          <button type="submit" id="register-submit">Crear cuenta</button>
+          <p id="register-error" class="error" role="alert"></p>
+        </form>
+      </details>
+    </div>
+  </main>
+</div>
 <script src="/static/auth.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/login.js"></script>
 <script src="/static/pwa.js"></script>
 </body>
-</html>"#;
+</html>"##;
 
-const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
+const INCIDENTS_PAGE: &str = r##"<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Sentinel Ledger — Incidentes</title>
 <link rel="manifest" href="/static/manifest.webmanifest" />
-<meta name="theme-color" content='#0f172a' />
+<meta name="theme-color" content="#102723" />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<a class="skip-link" href='#main-content'>Saltar al contenido principal</a>
-<header>
+<a class="skip-link" href="#main-content">Saltar al contenido principal</a>
+<header class="app-header">
   <div class="topbar">
-    <h1>Sentinel Ledger</h1>
-    <nav>
-      <a href="/">Incidentes</a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-text">Sentinel <span>Ledger</span></span></a>
+    <nav aria-label="Navegación principal">
+      <a href="/" aria-current="page">Incidentes</a>
       <a href="/portal">Portal</a>
       <a href="/comercial">Producto</a>
       <span id="current-user" class="user-chip"></span>
@@ -134,46 +147,52 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
   </div>
 </header>
 <main class="container" id="main-content" tabindex="-1">
-<h2>Incidentes</h2>
-<div id="onboarding-card" class="card onboarding-card">
-  <strong>Primeros pasos</strong>
-  <ul>
-    <li>Revisa un incidente y su evidencia.</li>
-    <li>Registra una decisión con motivo y evidencia citada.</li>
-    <li>Agrega un comentario o adjunto al caso.</li>
-    <li>Invita a tu equipo en el Portal y configura 2FA.</li>
-    <li>Exporta decisiones en CSV/Excel o programa un reporte.</li>
-  </ul>
-  <button type="button" id="onboarding-dismiss" class="secondary">Entendido</button>
-</div>
-<form id="incident-search-form" class="actions" role="search">
-  <input type="search" id="search-q" placeholder="Buscar título o resumen" aria-label="Buscar incidentes por título o resumen" />
-  <select id="search-status" aria-label="Filtrar por estado">
-    <option value="">Todos los estados</option>
-    <option value="abierto">abierto</option>
-    <option value="en_revision">en_revision</option>
-    <option value="cerrado">cerrado</option>
-  </select>
-  <select id="search-severity" aria-label="Filtrar por severidad">
-    <option value="">Toda severidad</option>
-    <option value="alta">alta</option>
-    <option value="media">media</option>
-    <option value="baja">baja</option>
-  </select>
-  <input type="text" id="search-tag" placeholder="Etiqueta" aria-label="Filtrar por etiqueta" />
-  <button type="submit" id="search-submit">Buscar</button>
-  <button type="button" id="search-clear" class="secondary">Limpiar</button>
-</form>
-<div class="actions">
-  <button id="export-csv" type="button" class="secondary">Exportar decisiones (CSV)</button>
-  <button id="export-xlsx" type="button" class="secondary">Exportar decisiones (Excel)</button>
-  <span id="export-message" class="small"></span>
-</div>
-<div id="incidents-list" class="card mt-1">Cargando incidentes...</div>
-<div class="card">
-  <h2>API REST</h2>
-  <p class="small">La API requiere sesión por cookie o <code>Authorization: Bearer &lt;token&gt;</code>. El panel obtiene los datos con tu sesión iniciada.</p>
-</div>
+  <div class="page-head">
+    <div>
+      <p class="eyebrow">Operación diaria</p>
+      <h2>Incidentes</h2>
+      <p>Revisa casos, evidencias y decisiones con trazabilidad completa por empresa.</p>
+    </div>
+  </div>
+  <div id="onboarding-card" class="card onboarding-card">
+    <strong>Primeros pasos</strong>
+    <ul>
+      <li>Revisa un incidente y su evidencia.</li>
+      <li>Registra una decisión con motivo y evidencia citada.</li>
+      <li>Agrega un comentario o adjunto al caso.</li>
+      <li>Invita a tu equipo en el Portal y configura 2FA.</li>
+      <li>Exporta decisiones en CSV/Excel o programa un reporte.</li>
+    </ul>
+    <button type="button" id="onboarding-dismiss" class="secondary">Entendido</button>
+  </div>
+  <form id="incident-search-form" class="card filter-bar" role="search">
+    <input type="search" id="search-q" placeholder="Buscar título o resumen" aria-label="Buscar incidentes por título o resumen" />
+    <select id="search-status" aria-label="Filtrar por estado">
+      <option value="">Todos los estados</option>
+      <option value="abierto">abierto</option>
+      <option value="en_revision">en_revision</option>
+      <option value="cerrado">cerrado</option>
+    </select>
+    <select id="search-severity" aria-label="Filtrar por severidad">
+      <option value="">Toda severidad</option>
+      <option value="alta">alta</option>
+      <option value="media">media</option>
+      <option value="baja">baja</option>
+    </select>
+    <input type="text" id="search-tag" placeholder="Etiqueta" aria-label="Filtrar por etiqueta" />
+    <button type="submit" id="search-submit">Buscar</button>
+    <button type="button" id="search-clear" class="secondary">Limpiar</button>
+  </form>
+  <div class="toolbar">
+    <button id="export-csv" type="button" class="secondary">Exportar decisiones (CSV)</button>
+    <button id="export-xlsx" type="button" class="secondary">Exportar decisiones (Excel)</button>
+    <span id="export-message" class="small"></span>
+  </div>
+  <div id="incidents-list" class="card">Cargando incidentes...</div>
+  <div class="card">
+    <h2>API REST</h2>
+    <p class="small">La API requiere sesión por cookie o <code>Authorization: Bearer &lt;token&gt;</code>. El panel obtiene los datos con tu sesión iniciada.</p>
+  </div>
 </main>
 <script src="/static/auth.js"></script>
 <script src="/static/i18n.js"></script>
@@ -181,24 +200,24 @@ const INCIDENTS_PAGE: &str = r#"<!DOCTYPE html>
 <script src="/static/onboarding.js"></script>
 <script src="/static/pwa.js"></script>
 </body>
-</html>"#;
+</html>"##;
 
-const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
+const INCIDENT_DETAIL_PAGE: &str = r##"<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Sentinel Ledger — Detalle del incidente</title>
 <link rel="manifest" href="/static/manifest.webmanifest" />
-<meta name="theme-color" content='#0f172a' />
+<meta name="theme-color" content="#102723" />
 <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-<a class="skip-link" href='#main-content'>Saltar al contenido principal</a>
-<header>
+<a class="skip-link" href="#main-content">Saltar al contenido principal</a>
+<header class="app-header">
   <div class="topbar">
-    <h1>Sentinel Ledger</h1>
-    <nav>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-text">Sentinel <span>Ledger</span></span></a>
+    <nav aria-label="Navegación principal">
       <a href="/">← Incidentes</a>
       <a href="/portal">Portal</a>
       <a href="/comercial">Producto</a>
@@ -208,17 +227,22 @@ const INCIDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html>
   </div>
 </header>
 <main class="container" id="main-content" tabindex="-1">
-<h2 id="detail-title">Cargando detalle...</h2>
-<div id="detail-body" class="card">Cargando...</div>
+  <div class="page-head">
+    <div>
+      <p class="eyebrow">Detalle del caso</p>
+      <h2 id="detail-title">Cargando detalle...</h2>
+    </div>
+  </div>
+  <div id="detail-body">Cargando...</div>
 </main>
 <script src="/static/auth.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/incident_detail.js"></script>
 <script src="/static/pwa.js"></script>
 </body>
-</html>"#;
+</html>"##;
 
-const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
+const CUSTOMER_PORTAL_PAGE: &str = r##"<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
@@ -230,12 +254,12 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 </head>
 <body>
 <a class="skip-link" href='#main-content'>Saltar al contenido principal</a>
-<header>
+<header class="app-header">
   <div class="topbar">
-    <h1>Sentinel Ledger</h1>
-    <nav>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-text">Sentinel <span>Ledger</span></span></a>
+    <nav aria-label="Navegación principal">
       <a href="/">Incidentes</a>
-      <a href="/portal">Portal</a>
+      <a href="/portal" aria-current="page">Portal</a>
       <a href="/comercial">Producto</a>
       <span id="current-user" class="user-chip"></span>
       <button id="logout-button" type="button">Salir</button>
@@ -243,12 +267,55 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   </div>
 </header>
 <main class="container" id="main-content" tabindex="-1">
-<h2>Portal del cliente</h2>
-<h2>Empresa</h2>
-<div class="card" id="company">Cargando...</div>
-<h2>Usuario</h2>
-<div class="card" id="user">Cargando...</div>
-<div id="api-keys-section" hidden>
+<div class="portal-layout">
+  <aside class="portal-sidebar" aria-label="Secciones del portal">
+    <p class="portal-nav-placeholder small">Cargando secciones…</p>
+    <p class="portal-nav-title">Resumen</p>
+    <ul class="portal-nav">
+      <li><a href="#analytics-section">Panel de métricas</a></li>
+      <li><a href="#api-keys-section">Claves API</a></li>
+      <li><a href="#security-section">Seguridad de la cuenta</a></li>
+      <li><a href="#ai-section">IA y modelo</a></li>
+      <li><a href="#jobs-section">Salud de jobs</a></li>
+    </ul>
+    <p class="portal-nav-title">Operación SOC</p>
+    <ul class="portal-nav">
+      <li><a href="#soc-section">Centro SOC</a></li>
+      <li><a href="#security-admin-section">Seguridad autónoma</a></li>
+    </ul>
+    <p class="portal-nav-title">Administración</p>
+    <ul class="portal-nav">
+      <li><a href="#users-section">Usuarios y roles</a></li>
+      <li><a href="#billing-section">Plan y facturación</a></li>
+      <li><a href="#webhooks-section">Webhooks salientes</a></li>
+      <li><a href="#notifications-section">Canales de notificación</a></li>
+      <li><a href="#reports-section">Reportes ejecutivos</a></li>
+      <li><a href="#exports-section">Exportaciones</a></li>
+      <li><a href="#rules-section">Reglas de ingesta</a></li>
+      <li><a href="#templates-section">Plantillas de caso</a></li>
+      <li><a href="#audit-section">Auditoría</a></li>
+    </ul>
+    <p class="portal-nav-title">Datos</p>
+    <ul class="portal-nav">
+      <li><a href="#gdpr-section">Datos y privacidad</a></li>
+    </ul>
+  </aside>
+  <div class="portal-main">
+    <div class="page-head">
+      <div>
+        <p class="eyebrow">Panel operativo</p>
+        <h2>Portal del cliente</h2>
+        <p>Gestiona usuarios, seguridad, SOC, integraciones, auditoría y facturación de tu empresa.</p>
+      </div>
+    </div>
+    <div class="overview-grid">
+      <div class="card"><span class="card-label">Empresa</span><div id="company">Cargando...</div></div>
+      <div class="card"><span class="card-label">Usuario</span><div id="user">Cargando...</div></div>
+      <div class="card"><span class="card-label">Plan y plazas</span><div id="subscriptions">Cargando...</div></div>
+      <div class="card"><span class="card-label">Facturas</span><div id="invoices">Cargando...</div></div>
+      <div class="card"><span class="card-label">Estado de acceso</span><div id="access">Cargando...</div></div>
+    </div>
+    <div id="api-keys-section" class="portal-section" hidden>
 <h2>Claves API personales</h2>
 <div class="card">
   <p class="small">Las claves API actúan como tu usuario y respetan tus permisos. El valor completo solo se muestra una vez.</p>
@@ -273,7 +340,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="api-keys-list">Cargando...</div>
 </div>
 </div>
-<div id="security-section" hidden>
+<div id="security-section" class="portal-section" hidden>
 <h2>Seguridad de la cuenta</h2>
 <div class="card">
   <p>Estado 2FA: <strong id="twofa-status">desactivado</strong></p>
@@ -299,7 +366,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
 <div class="card" id="invoices">Cargando...</div>
 <h2>Estado de acceso</h2>
 <div class="card" id="access">Cargando...</div>
-<div id="billing-section" hidden>
+<div id="billing-section" class="portal-section" hidden>
 <h2>Plan y facturación</h2>
 <div class="card" id="plans-list">
   <p class="small">Elige un plan y ciclo para abrir Stripe Checkout. Sin configuración de Stripe el cobro no se realiza.</p>
@@ -310,7 +377,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <p id="billing-message" class="small" role="status"></p>
 </div>
 </div>
-<div id="users-section" hidden>
+<div id="users-section" class="portal-section" hidden>
 <h2>Usuarios y roles</h2>
 <div class="card" id="users-list">Cargando...</div>
 <h2>Invitaciones</h2>
@@ -370,7 +437,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="scim-tokens-list">Cargando...</div>
 </div>
 </div>
-<div id="webhooks-section" hidden>
+<div id="webhooks-section" class="portal-section" hidden>
 <h2>Webhooks salientes</h2>
 <div class="card">
   <p class="small">Recibe eventos firmados con HMAC-SHA256 en <code>X-Sentinel-Signature</code>.</p>
@@ -387,7 +454,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="webhooks-list">Cargando...</div>
 </div>
 </div>
-<div id="audit-section" hidden>
+<div id="audit-section" class="portal-section" hidden>
 <h2>Auditoría</h2>
 <div class="card">
   <div class="actions">
@@ -397,7 +464,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="audit-list">Cargando...</div>
 </div>
 </div>
-<div id="jobs-section" hidden>
+<div id="jobs-section" class="portal-section" hidden>
 <h2>Salud de jobs en segundo plano</h2>
 <div class="card">
   <div class="actions">
@@ -409,7 +476,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="jobs-list">Cargando...</div>
 </div>
 </div>
-<div id="ai-section" hidden>
+<div id="ai-section" class="portal-section" hidden>
 <h2>IA y modelo</h2>
 <div class="card" id="ai-usage">Cargando...</div>
 <div class="card" id="ai-settings-card">
@@ -445,7 +512,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <p id="ai-settings-message" class="small" role="status"></p>
 </div>
 </div>
-<div id="soc-section" hidden>
+<div id="soc-section" class="portal-section" hidden>
 <h2>Centro de operaciones de seguridad (SOC)</h2>
 <div class="card" id="soc-overview">Cargando...</div>
 <div class="card">
@@ -694,7 +761,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="soc-forensics-list">Cargando...</div>
 </div>
 </div>
-<div id="security-admin-section" hidden>
+<div id="security-admin-section" class="portal-section" hidden>
 <h2>Seguridad autónoma</h2>
 <div class="card">
   <form id="security-policy-form" class="form-spaced">
@@ -719,7 +786,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="security-events-list">Cargando...</div>
 </div>
 </div>
-<div id="gdpr-section" hidden>
+<div id="gdpr-section" class="portal-section" hidden>
 <h2>Datos y privacidad</h2>
 <div class="card">
   <div class="actions">
@@ -737,11 +804,11 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <p id="gdpr-message" class="small" role="status"></p>
 </div>
 </div>
-<div id="analytics-section" hidden>
+<div id="analytics-section" class="portal-section" hidden>
 <h2>Panel de métricas</h2>
 <div class="card" id="analytics-overview">Cargando...</div>
 </div>
-<div id="reports-section" hidden>
+<div id="reports-section" class="portal-section" hidden>
 <h2>Reportes ejecutivos programados</h2>
 <div class="card">
   <form id="report-schedule-form" class="form-spaced">
@@ -761,7 +828,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="report-schedules-list">Cargando...</div>
 </div>
 </div>
-<div id="notifications-section" hidden>
+<div id="notifications-section" class="portal-section" hidden>
 <h2>Canales de notificación</h2>
 <div class="card">
   <form id="notification-form" class="form-spaced">
@@ -784,7 +851,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="notifications-list">Cargando...</div>
 </div>
 </div>
-<div id="rules-section" hidden>
+<div id="rules-section" class="portal-section" hidden>
 <h2>Reglas de ingesta</h2>
 <div class="card">
   <form id="ingest-rule-form" class="form-spaced">
@@ -801,7 +868,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="rules-list">Cargando...</div>
 </div>
 </div>
-<div id="templates-section" hidden>
+<div id="templates-section" class="portal-section" hidden>
 <h2>Plantillas de caso</h2>
 <div class="card">
   <form id="template-form" class="form-spaced">
@@ -817,7 +884,7 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="templates-list">Cargando...</div>
 </div>
 </div>
-<div id="exports-section" hidden>
+<div id="exports-section" class="portal-section" hidden>
 <h2>Exportaciones programadas</h2>
 <div class="card">
   <p class="small">Disponible en plan Empresa o Corporativo. Se genera un archivo CSV o Excel descargable en cada ejecución.</p>
@@ -841,13 +908,15 @@ const CUSTOMER_PORTAL_PAGE: &str = r#"<!DOCTYPE html>
   <div id="export-schedules-list">Cargando...</div>
 </div>
 </div>
+  </div>
+</div>
 </main>
 <script src="/static/auth.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/portal.js"></script>
 <script src="/static/pwa.js"></script>
 </body>
-</html>"#;
+</html>"##;
 
 pub fn login_page() -> &'static str {
     LOGIN_PAGE

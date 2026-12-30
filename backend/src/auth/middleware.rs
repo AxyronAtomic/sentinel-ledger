@@ -135,7 +135,6 @@ async fn authenticate(state: &AppState, req: &mut Request) -> Result<AuthOutcome
                         .with_label_values(&["refresh", "ok"])
                         .inc();
                     let tenant = crate::db::load_tenant_by_user(&state.pool, &user.id).await?;
-                    let _ = err;
                     Ok(AuthOutcome {
                         tenant,
                         new_tokens: Some(pair),

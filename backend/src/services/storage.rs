@@ -41,10 +41,13 @@ fn encode_path(value: &str) -> String {
 }
 
 fn amz_dates() -> (String, String) {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
+    let secs = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs(),
+        Err(err) => {
+            tracing::warn!(error = %err, "reloj del sistema anterior a UNIX_EPOCH");
+            0
+        }
+    };
     let dt = chrono::DateTime::from_timestamp(secs as i64, 0).unwrap_or_else(chrono::Utc::now);
     (
         dt.format("%Y%m%dT%H%M%SZ").to_string(),
@@ -229,7 +232,11 @@ pub async fn put_worm_object(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).await;
+        if let Err(err) =
+            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).await
+        {
+            tracing::warn!(error = %err, path = %path.display(), "no se pudo marcar sello forense como solo lectura");
+        }
     }
     Ok(None)
 }

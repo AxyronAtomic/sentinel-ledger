@@ -387,16 +387,21 @@ pub(crate) async fn policy_settings(
     pool: &PgPool,
     company_id: &str,
 ) -> (bool, bool, bool, bool, bool, bool) {
-    let row: Option<(String, bool, bool, bool, bool, bool)> = sqlx::query_as(
+    let row = sqlx::query_as::<_, (String, bool, bool, bool, bool, bool)>(
         "SELECT mode, auto_block_ips, auto_disable_users, auto_isolate_assets,
                 auto_revoke_keys, auto_block_private_ips
          FROM security_policies WHERE company_id = $1",
     )
     .bind(company_id)
     .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(err) => {
+            tracing::error!(error = %err, company_id, "no se pudo cargar la política de seguridad");
+            None
+        }
+    };
     match row {
         Some((mode, block, disable, isolate, revoke, block_private)) => (
             mode == "enforce",
@@ -426,7 +431,7 @@ pub(crate) async fn block_ip_scoped(
     if crate::security::firewall::is_private(ip) && !allow_private {
         return None;
     }
-    let existing: Option<String> = sqlx::query_scalar(
+    let existing: Option<String> = match sqlx::query_scalar(
         "SELECT id FROM blocked_entities
          WHERE kind = 'ip' AND value = $1 AND active = TRUE
            AND company_id IS NOT DISTINCT FROM $2
@@ -436,12 +441,17 @@ pub(crate) async fn block_ip_scoped(
     .bind(company_id)
     .fetch_optional(&state.pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(existing) => existing,
+        Err(err) => {
+            tracing::error!(error = %err, ip, "no se pudo consultar bloqueo existente");
+            None
+        }
+    };
     if let Some(existing) = existing {
         return Some(existing);
     }
-    crate::security::firewall::block_entity(
+    match crate::security::firewall::block_entity(
         &state.pool,
         company_id,
         "ip",
@@ -451,7 +461,13 @@ pub(crate) async fn block_ip_scoped(
         60,
     )
     .await
-    .ok()
+    {
+        Ok(id) => Some(id),
+        Err(err) => {
+            tracing::error!(error = %err, ip, "no se pudo bloquear IP");
+            None
+        }
+    }
 }
 
 pub(crate) async fn block_ip_public(
@@ -461,7 +477,16 @@ pub(crate) async fn block_ip_public(
     reason: &str,
     incident_id: Option<&str>,
 ) {
-    let _ = block_ip_scoped(state, company_id, ip, reason, incident_id, false).await;
+    if block_ip_scoped(state, company_id, ip, reason, incident_id, false)
+        .await
+        .is_none()
+    {
+        tracing::debug!(
+            ip,
+            company_id,
+            "IP no bloqueada automáticamente (privada, inválida, ya bloqueada o fallo registrado)"
+        );
+    }
 }
 
 pub(crate) async fn record_action(
@@ -473,7 +498,7 @@ pub(crate) async fn record_action(
     status: &str,
     details: Value,
 ) {
-    let _ = sqlx::query(
+    if let Err(err) = sqlx::query(
         "INSERT INTO containment_actions
             (id, company_id, incident_id, action_type, target, status, details)
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -486,7 +511,10 @@ pub(crate) async fn record_action(
     .bind(status)
     .bind(details)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::error!(error = %err, action_type, company_id, "no se pudo registrar acción de contención");
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -740,7 +768,11 @@ pub(crate) async fn create_soc_incident(
         )
         .await;
     }
-    let _ = run_matching_playbooks(state, company_id, Some(&incident_id), verdict, severity).await;
+    if let Err(err) =
+        run_matching_playbooks(state, company_id, Some(&incident_id), verdict, severity).await
+    {
+        tracing::error!(error = %err.message, company_id, incident_id, "no se pudieron ejecutar playbooks");
+    }
     Ok(incident_id)
 }
 
@@ -1286,7 +1318,9 @@ pub async fn agent_checkin(
     for telemetry in payload.telemetry.into_iter().take(100) {
         let mut event = telemetry;
         event.asset_id = Some(asset_id.clone());
-        let _ = ingest_telemetry(&state, &company_id, Some(&asset_id), event).await;
+        if let Err(err) = ingest_telemetry(&state, &company_id, Some(&asset_id), event).await {
+            tracing::error!(error = %err.message, company_id, asset_id, "no se pudo ingerir telemetría del agente");
+        }
     }
     if !payload.controls.is_empty() {
         upsert_controls(&state.pool, &company_id, &asset_id, &payload.controls).await?;
@@ -1446,14 +1480,12 @@ pub async fn agent_ack_command(
     {
         for sample in metrics.iter().take(200) {
             if let Ok(parsed) = serde_json::from_value::<MetricInput>(sample.clone()) {
-                let _ = insert_metric_sample(
-                    &state.pool,
-                    &company_id,
-                    Some(&asset_id),
-                    "agent",
-                    parsed,
-                )
-                .await;
+                if let Err(err) =
+                    insert_metric_sample(&state.pool, &company_id, Some(&asset_id), "agent", parsed)
+                        .await
+                {
+                    tracing::error!(error = %err.message, company_id, asset_id, "no se pudo guardar muestra de métrica del agente");
+                }
             }
         }
     }
@@ -1871,7 +1903,7 @@ pub async fn run_monitoring(state: &AppState) -> AppResult<Value> {
             if previous != "offline" {
                 let title = format!("[MONITOREO] Servicio caído: {name}");
                 let summary = format!("El monitor {name} ({url}) no respondió: {error:?}.");
-                let _ = create_soc_incident(
+                if let Err(err) = create_soc_incident(
                     state,
                     &company_id,
                     &title,
@@ -1888,7 +1920,10 @@ pub async fn run_monitoring(state: &AppState) -> AppResult<Value> {
                     None,
                     false,
                 )
-                .await;
+                .await
+                {
+                    tracing::error!(error = %err.message, company_id, "no se pudo crear incidente de monitorización");
+                }
             }
         }
     }
@@ -1907,7 +1942,7 @@ pub async fn run_monitoring(state: &AppState) -> AppResult<Value> {
         let summary = format!(
             "El agente del activo {hostname} ({asset_id}) no reporta desde hace más de 5 minutos."
         );
-        let _ = create_soc_incident(
+        if let Err(err) = create_soc_incident(
             state,
             &company_id,
             &title,
@@ -1924,7 +1959,10 @@ pub async fn run_monitoring(state: &AppState) -> AppResult<Value> {
             Some(&asset_id),
             false,
         )
-        .await;
+        .await
+        {
+            tracing::error!(error = %err.message, company_id, asset_id, "no se pudo crear incidente de activo sin conexión");
+        }
     }
     Ok(json!({
         "targets_checked": checked,

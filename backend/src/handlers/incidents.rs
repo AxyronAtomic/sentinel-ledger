@@ -283,8 +283,12 @@ pub async fn create_incident(
         serde_json::to_value(&incident).unwrap_or_default(),
     )
     .await;
-    let _ = crate::security::detection::classify_incident(&state, &tenant.company_id, &incident.id)
-        .await;
+    if let Err(err) =
+        crate::security::detection::classify_incident(&state, &tenant.company_id, &incident.id)
+            .await
+    {
+        tracing::error!(error = %err.message, company_id = %tenant.company_id, incident_id = %incident.id, "no se pudo clasificar incidente");
+    }
     let incident = sqlx::query_as::<_, Incident>(&format!(
         "SELECT {INCIDENT_COLUMNS} FROM incidents WHERE id = $1 AND company_id = $2"
     ))
